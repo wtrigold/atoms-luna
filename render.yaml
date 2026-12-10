@@ -1,0 +1,24 @@
+# Render Blueprint: New → Blueprint → select this repo.
+services:
+  - type: web
+    name: atoms-demo
+    runtime: node
+    plan: starter # a persistent disk requires a paid instance; see README for the free-tier option
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 24
+      - key: DATA_DIR
+        value: /var/data
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: DAILY_CREDITS
+        value: 30
+      - key: MAX_CONCURRENT_RUNS
+        value: 6
+    disk:
+      name: atoms-data
+      mountPath: /var/data
+      sizeGB: 1

@@ -1,0 +1,125 @@
+# Atoms Demo
+
+一个可运行的 [Atoms](https://atoms.dev) 风格 Demo：用自然语言描述想法，由 **AI 智能体团队**（Mike · Emma · Bob · Alex）规划、设计、编写并校验代码，生成的应用在右侧**实时可视化预览**，可以持续对话迭代、回滚版本、并行竞速，并一键发布为公开链接。
+
+> 在线体验：`<部署后填写 Render 链接>`　·　无需注册，打开即用（匿名身份保存在浏览器 Cookie 中）
+
+---
+
+## 功能一览
+
+| 能力 | 说明 | 对应 Atoms 文档 |
+|---|---|---|
+| **多智能体协作（Team 模式）** | Mike 写任务简报 → @Emma 产出 PRD → @Bob 产出技术设计 → @Alex 编码实现；每位成员带身份标签发言，并显示交接关系 | Meet and use agents / Project chat |
+| **Engineer 模式** | 只由工程师 Alex 直接动手，更快、更省额度 | Understand Engineer and Team modes |
+| **过程透明** | Alex 的每次回复都带“已处理 N 个步骤”卡片：过程旁白、创建/编辑/读取/删除文件、自动校验；点文件名可以跳到代码 | Project chat（Processed N steps） |
+| **实时代码流** | 写文件时代码逐字流入「代码」标签页，自动跟随正在写入的文件 | Code and files |
+| **可视化预览** | 沙箱 iframe 实时运行生成的应用，可切换桌面/手机视图、刷新、在新标签页打开 | Preview |
+| **持续迭代** | 继续对话描述差异，Alex 用 `edit_file` 精准增量修改，每次生成新的 Version 卡片 | Project chat（follow-ups） |
+| **版本历史** | 预览任意历史版本、一键恢复；恢复会生成新版本，不丢失任何历史 | View and restore previous versions |
+| **自动校验** | Alex 调用 `finish` 时，服务端检查入口文件、本地引用、JS/内联脚本语法（acorn），失败则把错误交回 Alex 修复 | Check that your website works |
+| **问题报告 + Resolve**（延展） | 预览里的运行时错误会被探针捕获，左下角弹出问题报告，点 Resolve 由 Alex 定位并修复 | Report an issue |
+| **Race Mode**（延展） | 同一需求由 2～3 位工程师按不同设计方向并行开发，并排实时预览，选 “I'm loving this one” 作为 Version 1 | Compare approaches with Race Mode |
+| **发布**（延展） | 生成稳定的公开链接 `/p/:slug`；当前版本更新后可以一键同步发布 | Publish your project |
+| **应用数据云端持久化**（亮点） | 生成的应用照常使用 `localStorage`，平台在运行时自动把数据同步到服务端，所以刷新、换设备后数据都还在；预览数据和线上发布数据相互隔离 | Atoms Cloud（简化版） |
+| **停止任务** | 随时停止，已完成的部分保留为版本 | Project chat（stop） |
+| **额度与限流** | 每位访客每日有额度（Race 按候选数计），全局限制并发任务数，控制在线 Demo 的成本 | Plans and credits（简化版） |
+
+## 架构
+
+```
+┌──────────────────────── Browser (React SPA) ────────────────────────┐
+│  Home ── 输入想法 / 模式 / Race / 模板 / 我的项目                     │
+│  Workspace ── Chat(消息·步骤·版本卡) │ Preview(iframe) │ Code │ Race  │
+│        ▲ SSE: snapshot + 增量事件               ▲ postMessage(错误探针) │
+└────────┼───────────────────────────────────────┼───────────────────────┘
+         │ /api/*                                │ /preview/v/:id/*  /p/:slug/*
+┌────────┴───────────────────── Node (Hono) ─────┴───────────────────────┐
+│  Orchestrator ── Team: Mike → Emma → Bob → Alex │ Engineer: Alex       │
+│                  Race: N × Alex 并行（不同设计方向）                    │
+│  Engineer loop ── tool use: write_file / edit_file / read_file /       │
+│                   delete_file / finish(→ validate)                     │
+│  LLM provider ── Anthropic (Claude) │ OpenAI 兼容 │ Mock（离线）         │
+│  Event bus ── 内存发布订阅 + 节流持久化 → SSE                           │
+│  App host ── 注入 localStorage 同步脚本 + 错误探针，CSP sandbox 隔离     │
+│  SQLite (node:sqlite) ── projects / messages / versions / races /      │
+│                          app_storage / usage                           │
+└────────────────────────────────────────────────────────────────────────┘
+```
+
+### 关键设计与取舍
+
+- **结构化工具调用，不解析文本**：Alex 通过 `write_file` / `edit_file`（search-replace）等工具改文件，不靠在文本里输出代码块再解析，稳定性和增量修改的精度都高得多。所有工具输入都先经过 zod 校验和路径规范化（禁止 `..`、隐藏文件），再执行。
+- **任务在服务端运行，前端只订阅**：智能体任务在服务端后台运行，事件发布到内存总线并节流写入 SQLite。SSE 连接先订阅、再在同一事件循环里拍快照，所以刷新页面或断线重连都不会丢事件，也不会中断任务。
+- **版本 = 文件快照**：每个版本完整保存所有文件的 JSON。生成的应用通常只有几十 KB，用快照换来零成本的预览和恢复，而且恢复从不改写历史。
+- **生成的应用不需要构建步骤**：约束为静态 HTML/CSS/JS（允许 CDN 和 ES Module），生成完马上能预览和发布，不依赖沙箱编译服务。这是本 Demo 刻意控制的复杂度。
+- **安全隔离**：预览和发布页都带 `Content-Security-Policy: sandbox`，运行在不透明源（opaque origin）上，生成的代码读不到本站 Cookie，也不能以访客身份调用 API。代价是沙箱里没有原生 `localStorage`，因此注入一个由服务端持久化的兼容实现（这也顺便实现了“数据云端持久化”）。
+- **单进程 + SQLite**：使用 Node 24 内置的 `node:sqlite` 和原生 TypeScript 类型剥离，服务端不需要构建，也没有原生依赖，一个进程就能部署。横向扩展时需要换成 Postgres + Redis 发布订阅，这一层已经集中在 `db.ts` / `bus.ts`，替换成本可控。
+- **模型可配置**：同一套智能体代码可以跑在 Claude、任意 OpenAI 兼容接口（DeepSeek、通义千问等）或离线 Mock 上。Claude 路径启用了 eager input streaming（代码逐字流出）、进度更新形式的 thinking、自动缓存和服务端拒答回退。如果网关不支持这些增强参数，会自动降级为基础参数重试。
+- **规划用快模型，编码用强模型**：Mike/Emma/Bob 默认用 `claude-haiku-5-5`，Alex 默认用 `claude-opus-5-5`，兼顾速度、成本和代码质量。
+
+## 本地运行
+
+要求 Node.js ≥ 22.18（推荐 24）。
+
+```bash
+npm install
+cp .env.example .env        # 填入 ANTHROPIC_API_KEY，或 OPENAI_* ；都不填则自动使用离线 Mock
+npm run dev                 # API :8787 + Vite :5173 → 打开 http://localhost:5173
+```
+
+生产模式：
+
+```bash
+npm run build && npm start  # http://localhost:8787
+```
+
+> 在中国大陆直连 Anthropic API 会返回 `403 Request not allowed`。如果本机有代理，在 `.env` 里加上 `NODE_USE_ENV_PROXY=1` 和 `HTTPS_PROXY=...`；也可以改用国内的 OpenAI 兼容模型（见 `.env.example`）。
+
+## 部署（Render）
+
+1. 把仓库推送到 GitHub。
+2. Render → **New → Blueprint** → 选择仓库，Render 会读取 `render.yaml`。
+3. 在环境变量里填 `ANTHROPIC_API_KEY`（或 `LLM_PROVIDER=openai` 加上 `OPENAI_*`）。
+4. 部署完成后访问 `https://<service>.onrender.com`。
+
+`render.yaml` 默认使用 Starter 实例并挂载 1 GB 持久化磁盘（`/var/data`），用来存放 SQLite。如果改用 Free 实例，需要删掉 `disk` 段：服务仍然可以正常使用，但实例休眠或重新部署后数据会清空。
+
+## 测试
+
+```bash
+npm test             # 单元测试：校验器、路径安全、工程师循环（Mock）、版本与额度
+npm run typecheck
+# 端到端（需要本机安装 Chrome；先用 LLM_PROVIDER=mock 启动服务）
+LLM_PROVIDER=mock PORT=8790 npm start &
+BASE_URL=http://localhost:8790 npm run test:e2e
+npm run live-check   # 用真实模型跑一次工程师循环
+```
+
+端到端脚本在真实浏览器里走完 12 个步骤：首页 → Team 模式生成 → 在预览中操作应用并验证数据持久化 → 代码视图 → 迭代出 V2 → 历史版本恢复 → 发布并在公开链接中写入数据 → 注入运行时错误 → Resolve 修复 → Race ×3 并选择候选 → 手机视图 → 项目列表。
+
+## 目录结构
+
+```
+server/
+  index.ts             HTTP 路由、匿名身份、额度、SSE、应用托管
+  db.ts                SQLite 数据层
+  bus.ts               事件总线 + 运行中任务状态
+  preview.ts           生成应用的托管：注入 localStorage 同步与错误探针
+  agents/
+    orchestrator.ts    Team / Engineer / Race 编排
+    engineer.ts        Alex 的工具调用循环
+    prompts.ts         各角色提示词与工具定义
+    validate.ts        生成代码的静态校验
+  llm/                 anthropic.ts / openai.ts / mock.ts（统一的会话接口）
+shared/types.ts        前后端共享类型
+web/                   React + Tailwind 前端（Home、Workspace 及各面板组件）
+test/                  单元测试与端到端脚本
+```
+
+## 已知限制与下一步
+
+- 生成的应用限于纯前端，没有真正的后端或数据库表。下一步可以给生成的应用提供 `atoms.db` 集合 API，并接入鉴权。
+- 预览要等生成完成才刷新，可以改为每写完一个文件就热更新。
+- Plan 模式（先提问、再出方案卡片供用户审批）、消息排队、在预览中点选元素再修改，都已经在设计中，还没有实现。
+- 匿名身份绑定浏览器，换浏览器会看不到原来的项目；可以加“导出/认领项目”。

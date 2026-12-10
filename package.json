@@ -1,0 +1,48 @@
+{
+  "name": "atoms-demo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A runnable Atoms-style demo: multi-agent driven web app generation with live preview.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "node --watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
+    "dev:web": "vite",
+    "build": "vite build",
+    "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.ts",
+    "test:e2e": "node test/e2e.mjs",
+    "live-check": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-check.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "@hono/node-server": "^2.1.11",
+    "acorn": "^8.19.0",
+    "hono": "^4.13.24",
+    "openai": "^7.72.0",
+    "partial-json": "^0.1.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "highlight.js": "^11.12.0",
+    "lucide-react": "^1.89.0",
+    "playwright-core": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "react-router-dom": "^7.18.7",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

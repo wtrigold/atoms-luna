@@ -1,0 +1,131 @@
+import OpenAI from 'openai';
+import { ToolInputAccumulator, parsePartial } from './partial.ts';
+import type { ChatSession, LlmProvider, SessionOptions, StopReason, ToolResult, TurnHandlers, TurnResult } from './types.ts';
+
+/**
+ * Any OpenAI-compatible Chat Completions endpoint (OpenAI, DeepSeek, Qwen/DashScope,
+ * Moonshot, OpenRouter, ...). Configure with OPENAI_BASE_URL / OPENAI_API_KEY.
+ */
+export function createOpenAIProvider(): LlmProvider {
+  const client = new OpenAI({
+    apiKey: process.env.OPENAI_API_KEY,
+    baseURL: process.env.OPENAI_BASE_URL || undefined,
+    maxRetries: 2,
+  });
+  const models = {
+    smart: process.env.OPENAI_MODEL_SMART || 'gpt-4.1',
+    fast: process.env.OPENAI_MODEL_FAST || process.env.OPENAI_MODEL_SMART || 'gpt-4.1-mini',
+  };
+  return {
+    name: 'openai-compatible',
+    models,
+    createSession(opts) {
+      return new OpenAISession(client, opts.tier === 'smart' ? models.smart : models.fast, opts);
+    },
+  };
+}
+
+type ChatMessage = OpenAI.Chat.Completions.ChatCompletionMessageParam;
+
+class OpenAISession implements ChatSession {
+  private messages: ChatMessage[];
+  private client: OpenAI;
+  private model: string;
+  private opts: SessionOptions;
+
+  constructor(client: OpenAI, model: string, opts: SessionOptions) {
+    this.client = client;
+    this.model = model;
+    this.opts = opts;
+    this.messages = [{ role: 'system', content: opts.system }];
+  }
+
+  async send(input: string | ToolResult[], handlers: TurnHandlers = {}): Promise<TurnResult> {
+    if (typeof input === 'string') {
+      this.messages.push({ role: 'user', content: input });
+    } else {
+      for (const r of input) {
+        this.messages.push({ role: 'tool', tool_call_id: r.id, content: r.isError ? `ERROR: ${r.content}` : r.content });
+      }
+    }
+
+    const tools = (this.opts.tools ?? []).map((t) => ({
+      type: 'function' as const,
+      function: { name: t.name, description: t.description, parameters: t.parameters },
+    }));
+
+    const stream = await this.client.chat.completions.create(
+      {
+        model: this.model,
+        messages: this.messages,
+        max_tokens: this.opts.maxTokens ?? 16000,
+        stream: true,
+        ...(tools.length ? { tools } : {}),
+      },
+      { signal: this.opts.signal },
+    );
+
+    const acc = new ToolInputAccumulator();
+    const calls = new Map<number, { id: string; name: string }>();
+    let text = '';
+    let finish: string | null = null;
+
+    for await (const chunk of stream) {
+      const choice = chunk.choices?.[0];
+      if (!choice) continue;
+      const delta = choice.delta ?? {};
+      if (delta.content) {
+        text += delta.content;
+        handlers.onText?.(delta.content);
+      }
+      for (const tc of delta.tool_calls ?? []) {
+        let call = calls.get(tc.index);
+        if (!call) {
+          call = { id: tc.id || `call_${tc.index}_${Date.now()}`, name: tc.function?.name || '' };
+          calls.set(tc.index, call);
+          acc.start(call.id, call.name);
+          if (call.name) handlers.onToolStart?.(call.id, call.name);
+        } else if (tc.function?.name && !call.name) {
+          call.name = tc.function.name;
+        }
+        if (tc.function?.arguments) acc.append(call.id, tc.function.arguments, handlers.onToolInput);
+      }
+      if (choice.finish_reason) finish = choice.finish_reason;
+    }
+
+    const toolCalls = [...calls.values()].map((c) => {
+      const raw = acc.raw(c.id);
+      let input: unknown;
+      try {
+        input = JSON.parse(raw || '{}');
+      } catch {
+        input = parsePartial(raw) ?? {};
+      }
+      return { id: c.id, name: c.name, input, rawInput: raw };
+    });
+
+    this.messages.push({
+      role: 'assistant',
+      content: text || null,
+      ...(toolCalls.length
+        ? {
+            tool_calls: toolCalls.map((c) => ({
+              id: c.id,
+              type: 'function' as const,
+              function: { name: c.name, arguments: c.rawInput || '{}' },
+            })),
+          }
+        : {}),
+    });
+
+    return { text, toolCalls, stopReason: mapStop(finish, toolCalls.length > 0) };
+  }
+}
+
+function mapStop(reason: string | null, hasTools: boolean): StopReason {
+  if (reason === 'length') return 'max_tokens';
+  if (reason === 'content_filter') return 'refusal';
+  if (reason === 'tool_calls' || hasTools) return 'tool_use';
+  if (reason === 'stop') return 'end';
+  return 'other';
+}
