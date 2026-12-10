@@ -6,11 +6,22 @@ import type { ChatSession, LlmProvider, SessionOptions, StopReason, ToolResult, 
 const FALLBACK_MODELS = /^claude-(opus-5-5|sonnet-5-5|opus-5|fable-5)/;
 const UPDATES_DISPLAY_MODELS = /^claude-(opus-5-5|sonnet-5-5|fable-5)/;
 
-export function createAnthropicProvider(): LlmProvider {
-  const client = new Anthropic({ maxRetries: 2 });
+export interface ProviderOverrides {
+  apiKey?: string;
+  baseURL?: string;
+  smartModel?: string;
+  fastModel?: string;
+}
+
+export function createAnthropicProvider(o: ProviderOverrides = {}): LlmProvider {
+  const client = new Anthropic({
+    maxRetries: 2,
+    ...(o.apiKey ? { apiKey: o.apiKey } : {}),
+    ...(o.baseURL ? { baseURL: o.baseURL } : {}),
+  });
   const models = {
-    smart: process.env.ANTHROPIC_MODEL_SMART || 'claude-opus-5-5',
-    fast: process.env.ANTHROPIC_MODEL_FAST || 'claude-haiku-5-5',
+    smart: o.smartModel || process.env.ANTHROPIC_MODEL_SMART || 'claude-opus-5-5',
+    fast: o.fastModel || process.env.ANTHROPIC_MODEL_FAST || 'claude-haiku-5-5',
   };
 
   return {

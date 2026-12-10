@@ -3,13 +3,14 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Code2, Eye, History, Pencil, Trophy } from 'lucide-react';
 import { api } from '../api.ts';
 import { useProjectStream } from '../lib/useProjectStream.ts';
-import type { Files, Mode, RaceCandidate, VersionInfo } from '../../shared/types.ts';
+import type { Files, MeInfo, Mode, RaceCandidate, VersionInfo } from '../../shared/types.ts';
 import { ChatPanel, type ChatActions } from '../components/Chat.tsx';
 import { PreviewPanel, PreviewToolbar, type Device } from '../components/PreviewPanel.tsx';
 import { CodePanel } from '../components/CodePanel.tsx';
 import { HistoryDrawer } from '../components/HistoryDrawer.tsx';
 import { PublishButton } from '../components/PublishButton.tsx';
 import { RacePanel } from '../components/RacePanel.tsx';
+import { ModelBadge } from '../components/ModelSettings.tsx';
 import { ConfirmDialog, Logo, Spinner, cn, useToast } from '../components/ui.tsx';
 
 type Tab = 'preview' | 'code' | 'race';
@@ -31,6 +32,11 @@ export default function Workspace() {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<VersionInfo | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
+  const [me, setMe] = useState<MeInfo | null>(null);
+
+  useEffect(() => {
+    api.me().then(setMe).catch(() => {});
+  }, [project?.currentVersionId]);
 
   const busy = project?.status === 'running' || race?.status === 'running';
   const racePending = project?.status === 'racing' && race?.status !== 'selected';
@@ -193,6 +199,7 @@ export default function Workspace() {
 
         <div className="flex items-center gap-2">
           {tab === 'preview' && <PreviewToolbar device={device} onDevice={setDevice} onRefresh={() => setReloadKey((k) => k + 1)} versionId={previewVersionId} />}
+          <ModelBadge me={me} compact />
           <PublishButton project={project} versions={versions} />
         </div>
       </header>

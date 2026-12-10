@@ -1,20 +1,22 @@
 import OpenAI from 'openai';
 import { ToolInputAccumulator, parsePartial } from './partial.ts';
+import type { ProviderOverrides } from './anthropic.ts';
 import type { ChatSession, LlmProvider, SessionOptions, StopReason, ToolResult, TurnHandlers, TurnResult } from './types.ts';
 
 /**
  * Any OpenAI-compatible Chat Completions endpoint (OpenAI, DeepSeek, Qwen/DashScope,
  * Moonshot, OpenRouter, ...). Configure with OPENAI_BASE_URL / OPENAI_API_KEY.
  */
-export function createOpenAIProvider(): LlmProvider {
+export function createOpenAIProvider(o: ProviderOverrides = {}): LlmProvider {
   const client = new OpenAI({
-    apiKey: process.env.OPENAI_API_KEY,
-    baseURL: process.env.OPENAI_BASE_URL || undefined,
+    apiKey: o.apiKey ?? process.env.OPENAI_API_KEY,
+    baseURL: (o.apiKey ? o.baseURL : process.env.OPENAI_BASE_URL) || undefined,
     maxRetries: 2,
   });
+  const smart = o.smartModel || (o.apiKey ? '' : process.env.OPENAI_MODEL_SMART) || 'gpt-4.1';
   const models = {
-    smart: process.env.OPENAI_MODEL_SMART || 'gpt-4.1',
-    fast: process.env.OPENAI_MODEL_FAST || process.env.OPENAI_MODEL_SMART || 'gpt-4.1-mini',
+    smart,
+    fast: o.fastModel || (o.apiKey ? '' : process.env.OPENAI_MODEL_FAST) || (o.smartModel ? smart : 'gpt-4.1-mini'),
   };
   return {
     name: 'openai-compatible',

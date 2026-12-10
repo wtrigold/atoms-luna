@@ -22,6 +22,7 @@
 | **Race Mode**（延展） | 同一需求由 2～3 位工程师按不同设计方向并行开发，并排实时预览，选 “I'm loving this one” 作为 Version 1 | Compare approaches with Race Mode |
 | **发布**（延展） | 生成稳定的公开链接 `/p/:slug`；当前版本更新后可以一键同步发布 | Publish your project |
 | **应用数据云端持久化**（亮点） | 生成的应用照常使用 `localStorage`，平台在运行时自动把数据同步到服务端，所以刷新、换设备后数据都还在；预览数据和线上发布数据相互隔离 | Atoms Cloud（简化版） |
+| **使用自己的 Key**（亮点） | 访客可以在「模型设置」里填自己的 Key（Anthropic、DeepSeek、通义千问、OpenAI 或任意兼容接口），先测试连接再保存。Key 只保存在浏览器里、随请求使用，服务端不存储；使用自带 Key 时不受每日额度限制。官方 Atoms 是由平台承担模型费用并按额度计费的，不支持自带 Key | — |
 | **停止任务** | 随时停止，已完成的部分保留为版本 | Project chat（stop） |
 | **额度与限流** | 每位访客每日有额度（Race 按候选数计），全局限制并发任务数，控制在线 Demo 的成本 | Plans and credits（简化版） |
 
@@ -56,6 +57,7 @@
 - **安全隔离**：预览和发布页都带 `Content-Security-Policy: sandbox`，运行在不透明源（opaque origin）上，生成的代码读不到本站 Cookie，也不能以访客身份调用 API。代价是沙箱里没有原生 `localStorage`，因此注入一个由服务端持久化的兼容实现（这也顺便实现了“数据云端持久化”）。
 - **单进程 + SQLite**：使用 Node 24 内置的 `node:sqlite` 和原生 TypeScript 类型剥离，服务端不需要构建，也没有原生依赖，一个进程就能部署。横向扩展时需要换成 Postgres + Redis 发布订阅，这一层已经集中在 `db.ts` / `bus.ts`，替换成本可控。
 - **模型可配置**：同一套智能体代码可以跑在 Claude、任意 OpenAI 兼容接口（DeepSeek、通义千问等）或离线 Mock 上。Claude 路径启用了 eager input streaming（代码逐字流出）、进度更新形式的 thinking、自动缓存和服务端拒答回退。如果网关不支持这些增强参数，会自动降级为基础参数重试。
+- **平台 Key 可选**：服务端不配置任何 Key 也能上线，此时进入演示模式（Mock），访客填入自己的 Key 就能真实生成。自带 Key 按请求创建模型客户端，用完即丢，不写数据库也不进日志。为防止 SSRF，自定义 Base URL 只允许公网 https 地址。
 - **规划用快模型，编码用强模型**：Mike/Emma/Bob 默认用 `claude-haiku-5-5`，Alex 默认用 `claude-opus-5-5`，兼顾速度、成本和代码质量。
 
 ## 本地运行
@@ -83,12 +85,14 @@ npm run build && npm start  # http://localhost:8787
 3. 在环境变量里填 `ANTHROPIC_API_KEY`（或 `LLM_PROVIDER=openai` 加上 `OPENAI_*`）。
 4. 部署完成后访问 `https://<service>.onrender.com`。
 
-`render.yaml` 默认使用 Starter 实例并挂载 1 GB 持久化磁盘（`/var/data`），用来存放 SQLite。如果改用 Free 实例，需要删掉 `disk` 段：服务仍然可以正常使用，但实例休眠或重新部署后数据会清空。
+`ANTHROPIC_API_KEY` 可以不填：不填时网站以演示模式运行，访客通过右上角的「模型设置」填入自己的 Key 即可真实生成，平台不产生任何模型费用。
+
+`render.yaml` 默认使用 Free 实例：空闲 15 分钟后会休眠，再次访问需要约 1 分钟冷启动；休眠或重新部署后 SQLite 数据会清空。如果需要长期保存数据，改用 `plan: starter` 并挂载磁盘（配置写在文件注释里）。
 
 ## 测试
 
 ```bash
-npm test             # 单元测试：校验器、路径安全、工程师循环（Mock）、版本与额度
+npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度
 npm run typecheck
 # 端到端（需要本机安装 Chrome；先用 LLM_PROVIDER=mock 启动服务）
 LLM_PROVIDER=mock PORT=8790 npm start &

@@ -9,9 +9,10 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import * as db from './db.ts';
 import { activeRunCount, getRun, mergeLiveMessages, publish, subscribe } from './bus.ts';
-import { selectRaceCandidate, startRace, startTask, systemMessage } from './agents/orchestrator.ts';
+import { describeError, selectRaceCandidate, startRace, startTask, systemMessage } from './agents/orchestrator.ts';
 import { serveAppFile } from './preview.ts';
-import { llm } from './llm/index.ts';
+import { checkBaseURL, llm, providerFromUserConfig } from './llm/index.ts';
+import type { LlmProvider } from './llm/types.ts';
 import type { MeInfo, Snapshot, StreamEvent } from '../shared/types.ts';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -51,12 +52,57 @@ function ownedProject(c: Context<Env>) {
   return db.getProject(id);
 }
 
-function checkCapacity(c: Context<Env>, cost: number): Response | null {
+function checkCapacity(c: Context<Env>, cost: number, ownKey = false): Response | null {
   const used = db.getUsage(c.get('visitorId'));
-  if (used + cost > DAILY_CREDITS) return fail(c, 429, `今日额度已用完（${used}/${DAILY_CREDITS}），明天再来吧。`);
+  // Visitors who bring their own key are not limited by the platform's daily credits.
+  if (!ownKey && used + cost > DAILY_CREDITS) return fail(c, 429, `今日额度已用完（${used}/${DAILY_CREDITS}），明天再来吧。`);
   if (activeRunCount() >= MAX_CONCURRENT_RUNS) return fail(c, 429, '当前使用人数较多，请稍后再试。');
   return null;
 }
+
+// ---------- bring your own key ----------
+
+const LlmConfigSchema = z
+  .object({
+    provider: z.enum(['anthropic', 'openai']),
+    apiKey: z.string().trim().min(8).max(400),
+    baseURL: z.string().trim().max(300).optional(),
+    smartModel: z.string().trim().max(100).optional(),
+    fastModel: z.string().trim().max(100).optional(),
+  })
+  .optional();
+
+/** Build a per-request provider from the visitor's key; the key is never stored or logged. */
+function userProvider(cfg: z.infer<typeof LlmConfigSchema>): { provider?: LlmProvider; error?: string } {
+  if (!cfg) return {};
+  if (cfg.baseURL) {
+    const err = checkBaseURL(cfg.baseURL);
+    if (err) return { error: err };
+  }
+  if (cfg.provider === 'openai' && cfg.baseURL && !cfg.smartModel) return { error: '使用自定义 Base URL 时请填写模型名称' };
+  return { provider: providerFromUserConfig(cfg) };
+}
+
+app.post('/api/llm/test', async (c) => {
+  const body = z.object({ llm: LlmConfigSchema }).safeParse(await c.req.json().catch(() => null));
+  if (!body.success || !body.data.llm) return fail(c, 400, '配置不完整');
+  const { provider, error } = userProvider(body.data.llm);
+  if (error || !provider) return fail(c, 400, error ?? '配置不完整');
+  const started = Date.now();
+  try {
+    const session = provider.createSession({
+      tier: 'smart',
+      system: 'Reply with the single word: OK',
+      maxTokens: 64,
+      effort: 'low',
+      signal: AbortSignal.timeout(30_000),
+    });
+    await session.send('ping');
+    return c.json({ ok: true, model: provider.models.smart, ms: Date.now() - started });
+  } catch (err) {
+    return c.json({ ok: false, error: describeError(err) }, 400);
+  }
+});
 
 // ---------- API ----------
 
@@ -75,6 +121,7 @@ const CreateBody = z.object({
   prompt: z.string().trim().min(2).max(4000),
   mode: z.enum(['engineer', 'team']).default('engineer'),
   race: z.number().int().min(0).max(3).default(0),
+  llm: LlmConfigSchema,
 });
 
 app.post('/api/projects', async (c) => {
@@ -83,7 +130,9 @@ app.post('/api/projects', async (c) => {
   const { prompt, mode, race } = body.data;
   const racing = race >= 2;
   const cost = racing ? race : 1;
-  const blocked = checkCapacity(c, cost);
+  const own = userProvider(body.data.llm);
+  if (own.error) return fail(c, 400, own.error);
+  const blocked = checkCapacity(c, cost, !!own.provider);
   if (blocked) return blocked;
 
   const title = prompt.replace(/\s+/g, ' ').slice(0, 24);
@@ -97,9 +146,9 @@ app.post('/api/projects', async (c) => {
     meta: {},
     status: 'done',
   });
-  db.addUsage(c.get('visitorId'), cost);
-  if (racing) startRace(project.id, prompt, race);
-  else startTask({ projectId: project.id, userMessage, mode });
+  if (!own.provider) db.addUsage(c.get('visitorId'), cost);
+  if (racing) startRace(project.id, prompt, race, own.provider);
+  else startTask({ projectId: project.id, userMessage, mode, provider: own.provider });
   return c.json({ id: project.id });
 });
 
@@ -176,6 +225,7 @@ const MessageBody = z.object({
   content: z.string().trim().min(1).max(4000),
   mode: z.enum(['engineer', 'team']).default('engineer'),
   errors: z.array(z.string().max(2000)).max(10).optional(),
+  llm: LlmConfigSchema,
 });
 
 app.post('/api/projects/:id/messages', async (c) => {
@@ -185,7 +235,9 @@ app.post('/api/projects/:id/messages', async (c) => {
   if (!body.success) return fail(c, 400, '消息不能为空');
   if (project.status === 'running' || getRun(project.id)) return fail(c, 409, '团队正在工作中，请等待完成或先停止。');
   if (project.status === 'racing') return fail(c, 409, '请先在 Race 结果中选择一个候选。');
-  const blocked = checkCapacity(c, 1);
+  const own = userProvider(body.data.llm);
+  if (own.error) return fail(c, 400, own.error);
+  const blocked = checkCapacity(c, 1, !!own.provider);
   if (blocked) return blocked;
 
   const { content, mode, errors } = body.data;
@@ -200,9 +252,15 @@ app.post('/api/projects/:id/messages', async (c) => {
     status: 'done',
   });
   publish(project.id, { type: 'message', message: userMessage });
-  db.addUsage(c.get('visitorId'), 1);
+  if (!own.provider) db.addUsage(c.get('visitorId'), 1);
   db.updateProject(project.id, { mode });
-  startTask({ projectId: project.id, userMessage, mode: resolve ? 'engineer' : mode, runtimeErrors: errors });
+  startTask({
+    projectId: project.id,
+    userMessage,
+    mode: resolve ? 'engineer' : mode,
+    runtimeErrors: errors,
+    provider: own.provider,
+  });
   return c.json({ ok: true, message: userMessage });
 });
 

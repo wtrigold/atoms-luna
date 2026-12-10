@@ -1,4 +1,5 @@
-import { llm } from '../llm/index.ts';
+import { llm as platformLlm } from '../llm/index.ts';
+import type { LlmProvider } from '../llm/types.ts';
 import * as db from '../db.ts';
 import { endRun, persistNow, persistSoon, publish, setLiveFiles, startRun, type RunState } from '../bus.ts';
 import type { AgentId, Files, Message, MessageKind, Mode, Race, Step } from '../../shared/types.ts';
@@ -88,6 +89,7 @@ function historyBlock(projectId: string, excludeMessageId: string): string {
 // ---------- planner agents (Mike / Emma / Bob) ----------
 
 async function runPlanner(
+  provider: LlmProvider,
   run: RunState,
   agent: AgentId,
   kind: MessageKind,
@@ -95,8 +97,8 @@ async function runPlanner(
   input: string,
   handoff: AgentId,
 ): Promise<string> {
-  const message = agentMessage(run, agent, kind, '', { handoff, model: llm.models.fast });
-  const session = llm.createSession({ tier: 'fast', system, maxTokens: 4000, effort: 'low', signal: run.controller.signal });
+  const message = agentMessage(run, agent, kind, '', { handoff, model: provider.models.fast });
+  const session = provider.createSession({ tier: 'fast', system, maxTokens: 4000, effort: 'low', signal: run.controller.signal });
   try {
     await session.send(input, {
       onText: (delta) => {
@@ -121,6 +123,8 @@ export interface TaskInput {
   userMessage: Message;
   mode: Mode;
   runtimeErrors?: string[];
+  /** Visitor-supplied provider (bring your own key); defaults to the platform's. */
+  provider?: LlmProvider;
 }
 
 export function startTask(input: TaskInput): void {
@@ -133,7 +137,7 @@ export function startTask(input: TaskInput): void {
   });
 }
 
-async function runTask(run: RunState, { projectId, userMessage, mode, runtimeErrors }: TaskInput): Promise<void> {
+async function runTask(run: RunState, { projectId, userMessage, mode, runtimeErrors, provider = platformLlm }: TaskInput): Promise<void> {
   const project = db.getProject(projectId)!;
   const files = db.getCurrentFiles(project);
   const isNew = Object.keys(files).length === 0;
@@ -150,18 +154,18 @@ async function runTask(run: RunState, { projectId, userMessage, mode, runtimeErr
       ]
         .filter(Boolean)
         .join('\n\n');
-      const brief = await runPlanner(run, 'mike', 'brief', MIKE_SYSTEM, ctx, isNew ? 'emma' : 'alex');
+      const brief = await runPlanner(provider, run, 'mike', 'brief', MIKE_SYSTEM, ctx, isNew ? 'emma' : 'alex');
       docs.push(fence('team_brief', brief));
       if (isNew) {
-        const prd = await runPlanner(run, 'emma', 'prd', EMMA_SYSTEM, `${fence('user_request', request)}\n\n${docs.join('\n\n')}`, 'bob');
+        const prd = await runPlanner(provider, run, 'emma', 'prd', EMMA_SYSTEM, `${fence('user_request', request)}\n\n${docs.join('\n\n')}`, 'bob');
         docs.push(fence('prd', prd));
-        const design = await runPlanner(run, 'bob', 'design', BOB_SYSTEM, `${fence('user_request', request)}\n\n${docs.join('\n\n')}`, 'alex');
+        const design = await runPlanner(provider, run, 'bob', 'design', BOB_SYSTEM, `${fence('user_request', request)}\n\n${docs.join('\n\n')}`, 'alex');
         docs.push(fence('technical_design', design));
       }
     }
 
     const steps: Step[] = [];
-    const msg = (alexMsg = agentMessage(run, 'alex', 'build', '', { steps, model: llm.models.smart }));
+    const msg = (alexMsg = agentMessage(run, 'alex', 'build', '', { steps, model: provider.models.smart }));
     const touch = throttle(() => {
       publish(projectId, { type: 'message', message: msg });
       persistSoon(msg);
@@ -184,6 +188,7 @@ async function runTask(run: RunState, { projectId, userMessage, mode, runtimeErr
       .join('\n\n');
 
     const result = await runEngineer({
+      provider,
       files,
       prompt,
       signal: run.controller.signal,
@@ -248,7 +253,7 @@ export function describeError(err: unknown): string {
 
 // ---------- race mode ----------
 
-export function startRace(projectId: string, request: string, count: number): Race {
+export function startRace(projectId: string, request: string, count: number, provider: LlmProvider = platformLlm): Race {
   const directions = RACE_DIRECTIONS.slice(0, Math.max(2, Math.min(count, RACE_DIRECTIONS.length)));
   const race = db.createRace(projectId, directions);
   db.updateProject(projectId, { raceId: race.id });
@@ -277,6 +282,7 @@ export function startRace(projectId: string, request: string, count: number): Ra
     }, 300);
     try {
       const result = await runEngineer({
+        provider,
         files: {},
         prompt,
         direction: c.direction,

@@ -12,6 +12,7 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'atoms-test-'));
 const { validateApp, resolvePath } = await import('../server/agents/validate.ts');
 const { normalizePath, runEngineer } = await import('../server/agents/engineer.ts');
 const db = await import('../server/db.ts');
+const { llm: provider } = await import('../server/llm/index.ts');
 
 test('validateApp: requires index.html', () => {
   assert.match(validateApp({ 'app.js': '1' })[0], /index\.html/);
@@ -61,6 +62,7 @@ test('runEngineer builds a valid app through the tool protocol', async () => {
   const steps: import('../shared/types.ts').Step[] = [];
   const written: string[] = [];
   const result = await runEngineer({
+    provider,
     files: {},
     prompt: '<user_request>\n待办清单\n</user_request>',
     signal: new AbortController().signal,
@@ -77,6 +79,7 @@ test('runEngineer builds a valid app through the tool protocol', async () => {
 test('runEngineer applies an edit to existing files', async () => {
   const files = { 'index.html': '<link rel="stylesheet" href="styles.css">', 'styles.css': ':root { --accent: #7c3aed; }' };
   const result = await runEngineer({
+    provider,
     files,
     prompt: `<user_request>\n换个颜色\n</user_request>\n<file path="styles.css">`,
     signal: new AbortController().signal,
@@ -91,7 +94,7 @@ test('runEngineer stops cleanly when aborted', async () => {
   const controller = new AbortController();
   process.env.MOCK_DELAY_MS = '5';
   setTimeout(() => controller.abort(), 20);
-  const result = await runEngineer({ files: {}, prompt: 'x', signal: controller.signal, steps: [], hooks: { touch: () => {} } });
+  const result = await runEngineer({ provider, files: {}, prompt: 'x', signal: controller.signal, steps: [], hooks: { touch: () => {} } });
   assert.equal(result.stopped, true);
 });
 
@@ -110,4 +113,22 @@ test('credits accumulate per visitor per day', () => {
   db.addUsage('visitor-x', 1);
   assert.equal(db.getUsage('visitor-x'), 3);
   assert.equal(db.getUsage('visitor-y'), 0);
+});
+
+test('checkBaseURL blocks non-https and private addresses (SSRF)', async () => {
+  const { checkBaseURL } = await import('../server/llm/index.ts');
+  assert.equal(checkBaseURL('https://api.deepseek.com/v1'), null);
+  assert.equal(checkBaseURL('https://dashscope.aliyuncs.com/compatible-mode/v1'), null);
+  for (const bad of [
+    'http://api.example.com/v1',
+    'https://localhost:8080',
+    'https://127.0.0.1/v1',
+    'https://10.0.0.5/v1',
+    'https://192.168.1.2/v1',
+    'https://169.254.169.254/latest',
+    'https://[::1]/v1',
+    'not a url',
+  ]) {
+    assert.notEqual(checkBaseURL(bad), null, bad);
+  }
 });

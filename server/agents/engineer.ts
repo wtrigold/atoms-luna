@@ -1,6 +1,5 @@
 import { z } from 'zod';
-import { llm } from '../llm/index.ts';
-import type { ToolCall, ToolResult } from '../llm/types.ts';
+import type { LlmProvider, ToolCall, ToolResult } from '../llm/types.ts';
 import type { Files, Step } from '../../shared/types.ts';
 import { ALEX_TOOLS, alexSystem } from './prompts.ts';
 import { validateApp } from './validate.ts';
@@ -48,6 +47,7 @@ const lineCount = (s: string) => (s ? s.split('\n').length : 0);
  * until he calls `finish` and validation passes.
  */
 export async function runEngineer(opts: {
+  provider: LlmProvider;
   files: Files;
   prompt: string;
   direction?: string;
@@ -58,10 +58,10 @@ export async function runEngineer(opts: {
   const { steps, hooks, signal } = opts;
   const original = JSON.stringify(opts.files);
   const working: Files = { ...opts.files };
-  const session = llm.createSession({
+  const session = opts.provider.createSession({
     tier: 'smart',
     system: alexSystem(opts.direction),
-    tools: (llm.name === 'anthropic' ? ALEX_TOOLS : ALEX_TOOLS.map((t) => ({ ...t, streamInput: false }))).map((t) =>
+    tools: ALEX_TOOLS.map((t) =>
       t.name === 'finish'
         ? {
             ...t,

@@ -7,6 +7,7 @@ const steps: Step[] = [];
 const t0 = Date.now();
 let fileEvents = 0;
 const res = await runEngineer({
+  provider: llm,
   files: {},
   prompt: '<user_request>\n一个极简的点击计数器，有加一、减一、重置按钮\n</user_request>\n\nBuild the complete app now.',
   signal: new AbortController().signal,

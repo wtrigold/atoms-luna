@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
-import { ArrowUp, Flag, Trash2, Sparkles, Zap } from 'lucide-react';
+import { ArrowUp, Flag, Trash2, Sparkles } from 'lucide-react';
 import { api, previewUrl } from '../api.ts';
 import type { MeInfo, Mode, ProjectSummary } from '../../shared/types.ts';
 import { AGENTS, type AgentId } from '../../shared/types.ts';
 import { AgentAvatar, ConfirmDialog, Logo, Spinner, cn, timeAgo, useToast } from '../components/ui.tsx';
 import { ModePicker } from '../components/ModePicker.tsx';
+import { ModelBadge } from '../components/ModelSettings.tsx';
 
 const TEMPLATES = [
   { emoji: '🍅', label: '番茄钟', prompt: '做一个番茄钟专注计时器：25/5 分钟循环、可自定义时长、今日完成番茄数统计、结束时有提示音，界面温暖治愈。' },
@@ -62,8 +63,6 @@ export default function Home() {
     }
   };
 
-  const remaining = me ? me.credits.limit - me.credits.used : null;
-
   return (
     <div className="min-h-full">
       <header className="sticky top-0 z-20 border-b border-zinc-200/60 bg-white/70 backdrop-blur">
@@ -72,19 +71,7 @@ export default function Home() {
             <Logo />
             Atoms <span className="text-zinc-400">Demo</span>
           </Link>
-          <div className="flex items-center gap-3 text-xs text-zinc-500">
-            {me && (
-              <span className="hidden sm:inline" title="当前模型">
-                {me.provider.name === 'mock' ? '离线 Mock 模式' : me.provider.smartModel}
-              </span>
-            )}
-            {remaining !== null && (
-              <span className="flex items-center gap-1 rounded-full border border-zinc-200 bg-white px-2.5 py-1" title="每次生成消耗 1 点，Race 按候选数计">
-                <Zap className="size-3.5 text-amber-500" />
-                今日额度 {remaining}/{me!.credits.limit}
-              </span>
-            )}
-          </div>
+          <ModelBadge me={me} />
         </div>
       </header>
 

@@ -1,24 +1,23 @@
 # Render Blueprint: New → Blueprint → select this repo.
+# Free instance: no persistent disk, so SQLite data resets when the instance
+# sleeps or redeploys. For durable data use `plan: starter` and add:
+#   disk: { name: atoms-data, mountPath: /var/data, sizeGB: 1 }  + DATA_DIR=/var/data
 services:
   - type: web
     name: atoms-demo
     runtime: node
-    plan: starter # a persistent disk requires a paid instance; see README for the free-tier option
+    plan: free
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
       - key: NODE_VERSION
         value: 24
-      - key: DATA_DIR
-        value: /var/data
+      # Optional. Without a platform key the site runs in demo (mock) mode and
+      # visitors can still generate real apps with their own key (模型设置).
       - key: ANTHROPIC_API_KEY
         sync: false
       - key: DAILY_CREDITS
         value: 30
       - key: MAX_CONCURRENT_RUNS
         value: 6
-    disk:
-      name: atoms-data
-      mountPath: /var/data
-      sizeGB: 1
