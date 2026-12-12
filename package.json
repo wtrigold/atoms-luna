@@ -14,7 +14,7 @@
     "build": "vite build",
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env server/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.ts",
+    "test": "node --test --test-force-exit --disable-warning=ExperimentalWarning test/*.test.ts",
     "test:e2e": "node test/e2e.mjs",
     "live-check": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-check.ts"
   },
@@ -25,6 +25,7 @@
     "hono": "^4.13.24",
     "openai": "^7.72.0",
     "partial-json": "^0.1.7",
+    "playwright-core": "^1.65.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -36,7 +37,6 @@
     "diff": "^9.0.0",
     "highlight.js": "^11.12.0",
     "lucide-react": "^1.89.0",
-    "playwright-core": "^1.65.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

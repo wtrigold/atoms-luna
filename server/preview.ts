@@ -1,7 +1,7 @@
 import type { Files } from '../shared/types.ts';
 import { getStorage } from './db.ts';
 
-const MIME: Record<string, string> = {
+export const MIME: Record<string, string> = {
   html: 'text/html; charset=utf-8',
   css: 'text/css; charset=utf-8',
   js: 'text/javascript; charset=utf-8',

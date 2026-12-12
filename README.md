@@ -17,7 +17,8 @@
 | **可视化预览** | 沙箱 iframe 实时运行生成的应用，可切换桌面/手机视图、刷新、在新标签页打开 | Preview |
 | **持续迭代** | 继续对话描述差异，Alex 用 `edit_file` 精准增量修改，每次生成新的 Version 卡片 | Project chat（follow-ups） |
 | **版本历史** | 预览任意历史版本、一键恢复；恢复会生成新版本，不丢失任何历史 | View and restore previous versions |
-| **自动校验** | Alex 调用 `finish` 时，服务端检查入口文件、本地引用、JS/内联脚本语法（acorn），失败则把错误交回 Alex 修复 | Check that your website works |
+| **自动校验** | Alex 调用 `finish` 时，服务端先做静态检查（入口文件、本地引用、JS/内联脚本语法），再在无头 Chrome 里真实加载应用，捕获未捕获异常、控制台错误和缺失文件；有问题就把错误交回 Alex 修复 | Check that your website works |
+| **Agent 自测**（亮点） | Alex 可以调用 `test_app`，在服务端的无头 Chrome 里打开应用并执行点击、输入、按键等操作，拿回运行错误、页面可见文字、可交互元素、localStorage 和手机端横向溢出情况，用来验证核心流程真的能用 | — |
 | **问题报告 + Resolve**（延展） | 预览里的运行时错误会被探针捕获，左下角弹出问题报告，点 Resolve 由 Alex 定位并修复 | Report an issue |
 | **Race Mode**（延展） | 同一需求由 2～3 位工程师并行开发，可以「比设计方向」（极简 / 活力 / 深色），也可以「比模型」（如 Opus / Sonnet / Haiku 各做一版）；并排实时预览，选 “I'm loving this one” 作为 Version 1 | Compare approaches with Race Mode |
 | **Plan 模式** | 打开 Plan 开关后，Mike 只规划、不写代码：信息不足时先提 1～3 个关键问题，然后给出结构化方案卡片（标题、概述、步骤）。用户可以批准、拒绝或继续回复修改方案，旧方案会标记为「已被替代」；批准后才按方案开始构建 | Plan mode |
@@ -62,6 +63,7 @@
 - **单进程 + SQLite**：使用 Node 24 内置的 `node:sqlite` 和原生 TypeScript 类型剥离，服务端不需要构建，也没有原生依赖，一个进程就能部署。横向扩展时需要换成 Postgres + Redis 发布订阅，这一层已经集中在 `db.ts` / `bus.ts`，替换成本可控。
 - **模型可配置**：同一套智能体代码可以跑在 Claude、任意 OpenAI 兼容接口（DeepSeek、通义千问等）或离线 Mock 上。Claude 路径启用了 eager input streaming（代码逐字流出）、进度更新形式的 thinking、自动缓存和服务端拒答回退。如果网关不支持这些增强参数，会自动降级为基础参数重试。
 - **平台 Key 可选**：服务端不配置任何 Key 也能上线，此时进入演示模式（Mock），访客填入自己的 Key 就能真实生成。自带 Key 按请求创建模型客户端，用完即丢，不写数据库也不进日志。为防止 SSRF，自定义 Base URL 只允许公网 https 地址。
+- **Agent 自测与按需上下文**：自测在服务端的无头 Chrome 中进行。应用文件通过请求拦截直接提供，不需要额外起服务；其他请求只放行公网地址（会解析 DNS 后再检查），防止生成的代码借服务器访问内网。浏览器按需启动、空闲 60 秒后关闭，并发数可配置。上下文方面，小项目把全部文件放进提示词，一轮就能开工；超过预算（默认 6 万字符）时只放入口文件和小文件，其余只列出文件名和行数，由 Alex 用 `search_files` 和分段 `read_file` 按需读取，避免项目变大后撑爆上下文。
 - **规划用快模型，编码用强模型**：Mike/Emma/Bob 默认用 `claude-haiku-5-5`，Alex 默认用 `claude-opus-5-5`，兼顾速度、成本和代码质量。
 
 ## 本地运行
@@ -85,18 +87,20 @@ npm run build && npm start  # http://localhost:8787
 ## 部署（Render）
 
 1. 把仓库推送到 GitHub。
-2. Render → **New → Blueprint** → 选择仓库，Render 会读取 `render.yaml`。
+2. Render → **New → Blueprint** → 选择仓库，Render 会读取 `render.yaml`，用 `Dockerfile` 构建镜像（内置 Chromium，用于 Agent 自测）。
 3. 在环境变量里填 `ANTHROPIC_API_KEY`（或 `LLM_PROVIDER=openai` 加上 `OPENAI_*`）。
 4. 部署完成后访问 `https://<service>.onrender.com`。
 
 `ANTHROPIC_API_KEY` 可以不填：不填时网站以演示模式运行，访客通过右上角的「模型设置」填入自己的 Key 即可真实生成，平台不产生任何模型费用。
 
-`render.yaml` 默认使用 Free 实例：空闲 15 分钟后会休眠，再次访问需要约 1 分钟冷启动；休眠或重新部署后 SQLite 数据会清空。如果需要长期保存数据，改用 `plan: starter` 并挂载磁盘（配置写在文件注释里）。
+没有 Chrome 的环境（比如不用 Docker、直接跑 Node）也能正常运行，只是会自动关闭自测，退回静态校验。
+
+`render.yaml` 默认使用 Free 实例：自测并发设为 1，以控制在 512 MB 内存内；空闲 15 分钟后会休眠，再次访问需要约 1 分钟冷启动；休眠或重新部署后 SQLite 数据会清空。如果需要长期保存数据，改用 `plan: starter` 并挂载磁盘（配置写在文件注释里）。
 
 ## 测试
 
 ```bash
-npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度
+npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度、上下文预算、浏览器自测（本机有 Chrome 时）
 npm run typecheck
 # 端到端（需要本机安装 Chrome；先用 LLM_PROVIDER=mock 启动服务）
 LLM_PROVIDER=mock PORT=8790 npm start &
@@ -130,3 +134,5 @@ test/                  单元测试与端到端脚本
 - 生成的应用限于纯前端，没有真正的后端或数据库表。下一步可以给生成的应用提供 `atoms.db` 集合 API，并接入鉴权。
 - 预览要等生成完成才刷新，可以改为每写完一个文件就热更新。
 - 匿名身份绑定浏览器，换浏览器会看不到原来的项目；可以加“导出/认领项目”。
+- Harness 还缺评测集（固定需求 + 自动打分）和调用级的可观测性（token、耗时、费用、可回放轨迹）；中断的任务也还不能从断点续跑。
+- Docker 镜像中的 Chromium 以 `--no-sandbox` 方式运行（容器里通常没有 Chrome 沙箱需要的用户命名空间），由非 root 用户运行和内网请求拦截来弥补。

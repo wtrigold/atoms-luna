@@ -96,7 +96,9 @@ Workflow:
 - New app: create each file with write_file (complete contents).
 - Changing an existing app: prefer edit_file with an exact, unique old_string copied from the current file; use write_file when rewriting most of a file. Only change what the request needs.
 - Before each group of tool calls, say in one short sentence (in the user's language) what you are about to do.
-- Your work only ends by calling finish (never end with a plain text reply). Call it with a short version title and a summary. finish runs automatic validation (entry file, broken references, JavaScript syntax); if it reports problems, fix them and call finish again.
+- Large projects: the prompt may include only some files in full and list the rest; use search_files and read_file (with line ranges) to load what you need before editing it.
+- When test_app is available, use it before finishing to exercise the main user flow (e.g. fill a form, click submit, check the new item appears). Fix anything it reports. Keep it to one or two runs.
+- Your work only ends by calling finish (never end with a plain text reply). Call it with a short version title and a summary. finish runs automatic validation (entry file, broken references, JavaScript syntax, and — when available — loading the app in a real browser to catch runtime errors); if it reports problems, fix them and call finish again.
 ${LANGUAGE_RULE}`;
 }
 
@@ -131,11 +133,52 @@ export const ALEX_TOOLS: ToolSpec[] = [
   },
   {
     name: 'read_file',
-    description: 'Read the current contents of a file.',
+    description: 'Read the current contents of a file, optionally only a line range (1-based, inclusive).',
     parameters: {
       type: 'object',
-      properties: { path: { type: 'string' } },
+      properties: {
+        path: { type: 'string' },
+        start_line: { type: 'integer', description: 'Optional first line to return.' },
+        end_line: { type: 'integer', description: 'Optional last line to return.' },
+      },
       required: ['path'],
+    },
+  },
+  {
+    name: 'search_files',
+    description:
+      'Search all app files for a text or regular expression. Returns matching lines as "path:line: text". Use it to locate code before reading or editing.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string', description: 'Plain text, or a JavaScript regular expression when regex is true.' },
+        regex: { type: 'boolean' },
+      },
+      required: ['pattern'],
+    },
+  },
+  {
+    name: 'test_app',
+    description:
+      'Run the current app in a real headless Chrome (1280px, then a 375px phone check) and report what a user would hit: uncaught exceptions, console errors, missing files, failed resources, horizontal overflow, plus the visible text, interactive elements and localStorage keys. Optionally drive interactions first (CSS selectors; Playwright text selectors like "text=保存" also work). Each run starts with empty localStorage. Use it to verify key user flows actually work.',
+    parameters: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          description: 'Up to 15 steps, run in order; stops at the first failure.',
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['click', 'fill', 'press', 'select', 'wait'] },
+              selector: { type: 'string' },
+              value: { type: 'string', description: 'Text for fill, key for press (default Enter), option for select, ms for wait.' },
+            },
+            required: ['action'],
+          },
+        },
+      },
+      required: [],
     },
   },
   {

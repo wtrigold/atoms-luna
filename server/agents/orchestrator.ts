@@ -68,13 +68,34 @@ function setStatus(projectId: string, status: 'idle' | 'running' | 'racing') {
 
 const fence = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
 
-function filesBlock(files: Files): string {
+/** Characters of file content placed directly in the prompt; the rest is read on demand. */
+const FILE_CONTEXT_BUDGET = Number(process.env.FILE_CONTEXT_BUDGET || 60_000);
+
+/**
+ * Small apps go into the prompt whole (one turn, no extra reads). Larger ones get
+ * the entry file and the smallest files up to the budget, plus an index of the rest
+ * for the engineer to pull in with search_files / read_file.
+ */
+export function filesBlock(files: Files, budget = FILE_CONTEXT_BUDGET): string {
   const entries = Object.entries(files);
   if (!entries.length) return '';
-  return fence(
-    'current_files',
-    entries.map(([p, c]) => `<file path="${p}">\n${c}\n</file>`).join('\n'),
-  );
+  const ordered = entries.sort(([a, x], [b, y]) => (a === 'index.html' ? -1 : b === 'index.html' ? 1 : x.length - y.length));
+  const included: [string, string][] = [];
+  const omitted: [string, string][] = [];
+  let used = 0;
+  for (const [p, c] of ordered) {
+    if (used + c.length <= budget || (p === 'index.html' && c.length <= budget)) {
+      included.push([p, c]);
+      used += c.length;
+    } else omitted.push([p, c]);
+  }
+  const body = included.map(([p, c]) => `<file path="${p}">\n${c}\n</file>`).join('\n');
+  if (!omitted.length) return fence('current_files', body);
+  const index = omitted.map(([p, c]) => `- ${p} (${c.split('\n').length} lines)`).join('\n');
+  return `${fence('current_files', body)}\n\n${fence(
+    'other_files',
+    `These files exist but are not shown, to save context. Use search_files / read_file (with line ranges) to look at the parts you need before editing them.\n${index}`,
+  )}`;
 }
 
 function historyBlock(projectId: string, excludeMessageId: string): string {

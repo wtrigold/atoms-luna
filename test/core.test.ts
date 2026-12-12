@@ -7,6 +7,7 @@ import { join } from 'node:path';
 // Use the offline provider and a throwaway database.
 process.env.LLM_PROVIDER = 'mock';
 process.env.MOCK_DELAY_MS = '0';
+process.env.SELF_TEST = '0'; // browser self-test has its own test file
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'atoms-test-'));
 
 const { validateApp, resolvePath } = await import('../server/agents/validate.ts');
@@ -131,4 +132,17 @@ test('checkBaseURL blocks non-https and private addresses (SSRF)', async () => {
   ]) {
     assert.notEqual(checkBaseURL(bad), null, bad);
   }
+});
+
+test('filesBlock: small apps are included whole, large ones are indexed', async () => {
+  const { filesBlock } = await import('../server/agents/orchestrator.ts');
+  const small = filesBlock({ 'index.html': '<p>hi</p>', 'app.js': 'x' });
+  assert.match(small, /<file path="app\.js">/);
+  assert.doesNotMatch(small, /other_files/);
+
+  const big = filesBlock({ 'index.html': '<p>hi</p>', 'a.js': 'a'.repeat(50), 'huge.js': 'b\n'.repeat(200) }, 100);
+  assert.match(big, /<file path="index\.html">/);
+  assert.match(big, /<file path="a\.js">/);
+  assert.doesNotMatch(big, /<file path="huge\.js">/);
+  assert.match(big, /- huge\.js \(201 lines\)/);
 });

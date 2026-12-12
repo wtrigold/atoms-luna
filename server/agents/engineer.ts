@@ -3,6 +3,7 @@ import type { LlmProvider, ToolCall, ToolResult } from '../llm/types.ts';
 import type { Files, Step } from '../../shared/types.ts';
 import { ALEX_TOOLS, alexSystem } from './prompts.ts';
 import { validateApp } from './validate.ts';
+import { formatReport, selfTestAvailable, testApp, type TestAction } from './browser.ts';
 
 const MAX_TURNS = 24;
 const MAX_FILES = 40;
@@ -28,6 +29,24 @@ export interface EngineerResult {
 const WriteInput = z.object({ path: z.string().min(1), content: z.string() });
 const EditInput = z.object({ path: z.string().min(1), old_string: z.string().min(1), new_string: z.string() });
 const PathInput = z.object({ path: z.string().min(1) });
+const ReadInput = z.object({
+  path: z.string().min(1),
+  start_line: z.number().int().positive().optional(),
+  end_line: z.number().int().positive().optional(),
+});
+const SearchInput = z.object({ pattern: z.string().min(1).max(200), regex: z.boolean().optional() });
+const TestInput = z.object({
+  actions: z
+    .array(
+      z.object({
+        action: z.enum(['click', 'fill', 'press', 'select', 'wait']),
+        selector: z.string().max(300).optional(),
+        value: z.string().max(500).optional(),
+      }),
+    )
+    .max(15)
+    .optional(),
+});
 const FinishInput = z.object({ title: z.string().min(1), summary: z.string(), app_name: z.string().optional() });
 
 let stepCounter = 0;
@@ -58,10 +77,11 @@ export async function runEngineer(opts: {
   const { steps, hooks, signal } = opts;
   const original = JSON.stringify(opts.files);
   const working: Files = { ...opts.files };
+  const canTest = selfTestAvailable();
   const session = opts.provider.createSession({
     tier: 'smart',
     system: alexSystem(opts.direction),
-    tools: ALEX_TOOLS.map((t) =>
+    tools: ALEX_TOOLS.filter((t) => canTest || t.name !== 'test_app').map((t) =>
       t.name === 'finish'
         ? {
             ...t,
@@ -171,7 +191,7 @@ export async function runEngineer(opts: {
           results.push({ id: call.id, isError: true, content: 'Your output hit the token limit and this tool input was truncated. Split large files into smaller write_file calls or use edit_file.' });
           continue;
         }
-        const outcome = executeTool(call, working, step, steps, hooks);
+        const outcome = await executeTool(call, working, step, steps, hooks, signal);
         if (call.name === 'finish' && !outcome.isError) {
           const parsed = FinishInput.safeParse(call.input);
           const problems = validateApp(working);
@@ -183,6 +203,8 @@ export async function runEngineer(opts: {
             detail: problems.join('\n') || undefined,
           };
           steps.push(vStep);
+          // Static checks passed: load the app in a real browser to catch runtime errors.
+          if (!problems.length && canTest) problems.push(...(await runtimeCheck(working, steps, hooks, signal)));
           if (problems.length && validationRetries < 2) {
             validationRetries++;
             results.push({ id: call.id, isError: true, content: `Validation failed. Fix these problems, then call finish again:\n- ${problems.join('\n- ')}` });
@@ -213,13 +235,58 @@ export async function runEngineer(opts: {
   }
 }
 
-function executeTool(
+/** Runtime check during finish. Infrastructure failures never block a version. */
+async function runtimeCheck(files: Files, steps: Step[], hooks: EngineerHooks, signal: AbortSignal): Promise<string[]> {
+  const step: Step = { id: stepId(), kind: 'test_app', label: '在浏览器中运行应用', status: 'running' };
+  steps.push(step);
+  hooks.touch();
+  try {
+    const r = await testApp(files, [], { signal });
+    Object.assign(step, {
+      status: r.ok ? 'done' : 'error',
+      label: r.ok ? `运行检查通过（${(r.ms / 1000).toFixed(1)}s）` : `运行时发现 ${r.problems.length} 个问题`,
+      detail: [...r.problems, ...r.warnings.map((w) => `提示：${w}`)].join('\n') || undefined,
+    });
+    return r.problems.map((p) => `[runtime] ${p}`);
+  } catch (err) {
+    if (signal.aborted) throw err;
+    Object.assign(step, { status: 'done', label: '运行检查已跳过', detail: (err as Error).message.split('\n')[0] });
+    return [];
+  } finally {
+    hooks.touch();
+  }
+}
+
+const MAX_SEARCH_RESULTS = 60;
+
+function searchFiles(files: Files, pattern: string, regex: boolean): string {
+  let re: RegExp;
+  try {
+    re = regex ? new RegExp(pattern, 'i') : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  } catch (e) {
+    throw new Error(`Invalid regular expression: ${(e as Error).message}`);
+  }
+  const out: string[] = [];
+  let total = 0;
+  for (const [path, content] of Object.entries(files)) {
+    content.split('\n').forEach((line, i) => {
+      if (!re.test(line)) return;
+      total++;
+      if (out.length < MAX_SEARCH_RESULTS) out.push(`${path}:${i + 1}: ${line.trim().slice(0, 200)}`);
+    });
+  }
+  if (!total) return 'No matches.';
+  return `${out.join('\n')}${total > out.length ? `\n… ${total - out.length} more matches` : ''}`;
+}
+
+async function executeTool(
   call: ToolCall,
   files: Files,
   streamingStep: Step | undefined,
   steps: Step[],
   hooks: EngineerHooks,
-): { content: string; isError?: boolean } {
+  signal: AbortSignal,
+): Promise<{ content: string; isError?: boolean }> {
   const fail = (msg: string, step?: Step) => {
     if (step) Object.assign(step, { status: 'error', detail: msg });
     return { content: msg, isError: true };
@@ -268,11 +335,48 @@ function executeTool(
       return { content: `Edited ${path}.` };
     }
     case 'read_file': {
-      const parsed = PathInput.safeParse(call.input);
+      const parsed = ReadInput.safeParse(call.input);
       const path = parsed.success ? normalizePath(parsed.data.path) : null;
       const step = newStep('read_file', '读取文件', path ?? undefined);
       if (!path || !(path in files)) return fail(`File not found. Existing files: ${Object.keys(files).join(', ') || '(none)'}`, step);
-      return { content: files[path] };
+      const { start_line, end_line } = parsed.data!;
+      if (!start_line && !end_line) return { content: files[path] };
+      const lines = files[path].split('\n');
+      const from = Math.max(1, start_line ?? 1);
+      const to = Math.min(lines.length, end_line ?? lines.length);
+      step.detail = `第 ${from}-${to} 行`;
+      return { content: `(lines ${from}-${to} of ${lines.length})\n${lines.slice(from - 1, to).join('\n')}` };
+    }
+    case 'search_files': {
+      const parsed = SearchInput.safeParse(call.input);
+      const step = newStep('search_files', '搜索代码');
+      if (!parsed.success) return fail('search_files requires "pattern".', step);
+      step.detail = parsed.data.pattern;
+      try {
+        return { content: searchFiles(files, parsed.data.pattern, !!parsed.data.regex) };
+      } catch (e) {
+        return fail((e as Error).message, step);
+      }
+    }
+    case 'test_app': {
+      const parsed = TestInput.safeParse(call.input ?? {});
+      const actions: TestAction[] = parsed.success ? (parsed.data.actions ?? []) : [];
+      const step = newStep('test_app', actions.length ? `自测：执行 ${actions.length} 步操作` : '自测：运行应用');
+      step.status = 'running';
+      hooks.touch();
+      if (!parsed.success) return fail(`Invalid input for test_app: ${parsed.error.issues[0]?.message}`, step);
+      try {
+        const r = await testApp(files, actions, { signal });
+        const failedAction = r.actions.find((a) => a.includes('→ 失败'));
+        Object.assign(step, {
+          status: r.ok && !failedAction ? 'done' : 'error',
+          detail: [...r.problems, ...(failedAction ? [failedAction] : []), ...r.warnings.map((w) => `提示：${w}`)].join('\n') || undefined,
+        });
+        return { content: formatReport(r) };
+      } catch (e) {
+        if (signal.aborted) throw e;
+        return fail(`test_app is unavailable right now: ${(e as Error).message.split('\n')[0]}`, step);
+      }
     }
     case 'delete_file': {
       const parsed = PathInput.safeParse(call.input);

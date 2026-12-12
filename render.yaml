@@ -5,14 +5,12 @@
 services:
   - type: web
     name: atoms-demo
-    runtime: node
+    # Docker image ships Chromium for the agent's self-test (see Dockerfile).
+    runtime: docker
+    dockerfilePath: ./Dockerfile
     plan: free
-    buildCommand: npm ci && npm run build
-    startCommand: npm start
     healthCheckPath: /healthz
     envVars:
-      - key: NODE_VERSION
-        value: 24
       # Optional. Without a platform key the site runs in demo (mock) mode and
       # visitors can still generate real apps with their own key (模型设置).
       - key: ANTHROPIC_API_KEY
@@ -21,3 +19,6 @@ services:
         value: 30
       - key: MAX_CONCURRENT_RUNS
         value: 6
+      # One headless page at a time fits the free instance's 512 MB.
+      - key: SELF_TEST_CONCURRENCY
+        value: 1

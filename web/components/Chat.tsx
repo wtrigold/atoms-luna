@@ -18,6 +18,8 @@ import {
   GitCompare,
   ListChecks,
   MessageCircleQuestion,
+  MonitorPlay,
+  Search,
   Flag,
   History,
   LoaderCircle,
@@ -542,7 +544,12 @@ const STEP_ICON: Record<Step['kind'], typeof FileCode2> = {
   delete_file: FileX2,
   validate: ShieldCheck,
   finish: Check,
+  test_app: MonitorPlay,
+  search_files: Search,
 };
+
+// Steps whose detail is a multi-line report rather than a short inline note.
+const BLOCK_DETAIL = new Set<Step['kind']>(['validate', 'test_app']);
 
 function StepsCard({ steps, streaming, onOpenFile }: { steps: Step[]; streaming: boolean; onOpenFile: (p: string) => void }) {
   const [open, setOpen] = useState<boolean | null>(null);
@@ -593,10 +600,17 @@ function StepsCard({ steps, streaming, onOpenFile }: { steps: Step[]; streaming:
                     </button>
                   )}
                   {s.lines !== undefined && <span className="text-zinc-400">{s.lines} 行</span>}
-                  {s.detail && s.kind !== 'validate' && <span className={cn(s.status === 'error' ? 'text-rose-500' : 'text-zinc-400', 'truncate')}>{s.detail}</span>}
+                  {s.detail && !BLOCK_DETAIL.has(s.kind) && <span className={cn(s.status === 'error' ? 'text-rose-500' : 'text-zinc-400', 'truncate')}>{s.detail}</span>}
                 </div>
-                {s.kind === 'validate' && s.detail && (
-                  <pre className="mt-1 ml-5 rounded-md bg-rose-50 px-2 py-1 text-[11px] whitespace-pre-wrap text-rose-700">{s.detail}</pre>
+                {BLOCK_DETAIL.has(s.kind) && s.detail && (
+                  <pre
+                    className={cn(
+                      'mt-1 ml-5 rounded-md px-2 py-1 text-[11px] whitespace-pre-wrap',
+                      s.status === 'error' ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-800',
+                    )}
+                  >
+                    {s.detail}
+                  </pre>
                 )}
               </li>
             );

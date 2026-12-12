@@ -26,6 +26,8 @@ export interface ProjectSummary extends Project {
 
 export type StepKind =
   | 'note'
+  | 'test_app'
+  | 'search_files'
   | 'read_file'
   | 'write_file'
   | 'edit_file'

@@ -9,7 +9,7 @@ let fileEvents = 0;
 const res = await runEngineer({
   provider: llm,
   files: {},
-  prompt: '<user_request>\n一个极简的点击计数器，有加一、减一、重置按钮\n</user_request>\n\nBuild the complete app now.',
+  prompt: '<user_request>\n一个待办清单：可以添加、勾选完成、删除，按全部/未完成/已完成筛选\n</user_request>\n\nBuild the complete app now.',
   signal: new AbortController().signal,
   steps,
   hooks: { touch: () => {}, onFile: () => fileEvents++ },

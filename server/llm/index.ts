@@ -1,4 +1,4 @@
-import { isIP } from 'node:net';
+import { isPrivateHostname } from '../lib/net.ts';
 import { createAnthropicProvider } from './anthropic.ts';
 import { createOpenAIProvider } from './openai.ts';
 import { createMockProvider } from './mock.ts';
@@ -41,19 +41,7 @@ export function checkBaseURL(raw: string): string | null {
   }
   if (url.protocol !== 'https:') return 'Base URL 必须以 https:// 开头';
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    return 'Base URL 不能指向内网地址';
-  }
-  if (isIP(host)) {
-    const v4 = host.split('.').map(Number);
-    const privateV4 =
-      v4.length === 4 &&
-      (v4[0] === 10 || v4[0] === 127 || v4[0] === 0 || (v4[0] === 169 && v4[1] === 254) ||
-        (v4[0] === 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] === 192 && v4[1] === 168) ||
-        (v4[0] === 100 && v4[1] >= 64 && v4[1] <= 127));
-    const privateV6 = host.includes(':') && (host === '::1' || /^(fc|fd|fe80)/.test(host) || host.startsWith('::ffff:'));
-    if (privateV4 || privateV6) return 'Base URL 不能指向内网地址';
-  }
+  if (isPrivateHostname(host)) return 'Base URL 不能指向内网地址';
   return null;
 }
 
