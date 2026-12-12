@@ -1,4 +1,4 @@
-import { Users, Wrench } from 'lucide-react';
+import { ListChecks, Users, Wrench } from 'lucide-react';
 import type { Mode } from '../../shared/types.ts';
 import { cn } from './ui.tsx';
 
@@ -29,5 +29,27 @@ export function ModePicker({ value, onChange, disabled }: { value: Mode; onChang
         </button>
       ))}
     </div>
+  );
+}
+
+/** Plan intent: Mike clarifies requirements and proposes a plan; nothing is built until approved. */
+export function PlanToggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      aria-label="Plan 模式"
+      disabled={disabled}
+      title="Plan 模式：先和 Mike 讨论需求、确认方案，批准后才开始写代码"
+      onClick={() => onChange(!value)}
+      className={cn(
+        'flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition',
+        value ? 'border-amber-300 bg-amber-50 text-amber-700' : 'border-zinc-200 text-zinc-500 hover:text-zinc-800',
+      )}
+    >
+      <ListChecks className="size-3.5" />
+      Plan
+    </button>
   );
 }

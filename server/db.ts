@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 `);
 
+// Lightweight migrations for databases created by earlier versions.
+const candidateCols = (db.prepare('PRAGMA table_info(race_candidates)').all() as { name: string }[]).map((c) => c.name);
+if (!candidateCols.includes('model')) db.exec('ALTER TABLE race_candidates ADD COLUMN model TEXT');
+
 export function newId(prefix: string, bytes = 8): string {
   return `${prefix}_${randomBytes(bytes).toString('base64url')}`;
 }
@@ -221,12 +225,18 @@ export function insertMessage(m: Omit<Message, 'id' | 'createdAt'> & { id?: stri
 }
 
 export function saveMessage(m: Message): void {
-  db.prepare('UPDATE messages SET content = ?, meta = ?, status = ? WHERE id = ?').run(
+  db.prepare('UPDATE messages SET kind = ?, content = ?, meta = ?, status = ? WHERE id = ?').run(
+    m.kind,
     m.content,
     JSON.stringify(m.meta),
     m.status,
     m.id,
   );
+}
+
+export function getMessage(id: string): Message | null {
+  const r = db.prepare('SELECT * FROM messages WHERE id = ?').get(id) as Row | undefined;
+  return r ? toMessage(r) : null;
 }
 
 export function listMessages(projectId: string): Message[] {
@@ -302,16 +312,17 @@ function toCandidate(r: Row): RaceCandidate {
     summary: r.summary as string,
     error: (r.error as string) ?? null,
     steps: JSON.parse(r.steps as string),
+    model: (r.model as string) ?? null,
   };
 }
 
-export function createRace(projectId: string, candidates: { label: string; direction: string }[]): Race {
+export function createRace(projectId: string, candidates: { label: string; direction: string; model?: string }[]): Race {
   const id = newId('r');
   db.prepare(`INSERT INTO races (id, project_id, status, created_at) VALUES (?, ?, 'running', ?)`).run(id, projectId, now());
   candidates.forEach((c, idx) => {
     db.prepare(
-      `INSERT INTO race_candidates (id, race_id, idx, label, direction, status) VALUES (?, ?, ?, ?, ?, 'running')`,
-    ).run(newId('c'), id, idx, c.label, c.direction);
+      `INSERT INTO race_candidates (id, race_id, idx, label, direction, model, status) VALUES (?, ?, ?, ?, ?, ?, 'running')`,
+    ).run(newId('c'), id, idx, c.label, c.direction, c.model ?? null);
   });
   return getRace(id)!;
 }

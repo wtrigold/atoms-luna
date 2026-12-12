@@ -1,4 +1,4 @@
-import { Eye, RotateCcw, X, Flag, Undo2 } from 'lucide-react';
+import { Eye, GitCompare, RotateCcw, X, Flag, Undo2 } from 'lucide-react';
 import type { VersionInfo } from '../../shared/types.ts';
 import { cn, timeAgo } from './ui.tsx';
 
@@ -11,6 +11,7 @@ export function HistoryDrawer(props: {
   onClose: () => void;
   onPreview: (v: VersionInfo) => void;
   onRestore: (v: VersionInfo) => void;
+  onCompare: (v: VersionInfo) => void;
 }) {
   if (!props.open) return null;
   const list = [...props.versions].reverse();
@@ -66,6 +67,15 @@ export function HistoryDrawer(props: {
                 >
                   <Eye className="size-3" /> 预览
                 </button>
+                {v.number > 1 && (
+                  <button
+                    onClick={() => props.onCompare(v)}
+                    className="flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 py-1 text-xs text-zinc-600 hover:bg-zinc-50"
+                    title="与上一版本对比"
+                  >
+                    <GitCompare className="size-3" /> 改动
+                  </button>
+                )}
                 {!current && (
                   <button
                     onClick={() => props.onRestore(v)}

@@ -28,7 +28,7 @@ export function createAnthropicProvider(o: ProviderOverrides = {}): LlmProvider 
     name: 'anthropic',
     models,
     createSession(opts) {
-      return new AnthropicSession(client, opts.tier === 'smart' ? models.smart : models.fast, opts);
+      return new AnthropicSession(client, opts.model ?? (opts.tier === 'smart' ? models.smart : models.fast), opts);
     },
   };
 }

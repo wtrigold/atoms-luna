@@ -3,13 +3,15 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Code2, Eye, History, Pencil, Trophy } from 'lucide-react';
 import { api } from '../api.ts';
 import { useProjectStream } from '../lib/useProjectStream.ts';
-import type { Files, MeInfo, Mode, RaceCandidate, VersionInfo } from '../../shared/types.ts';
+import { useMessageQueue } from '../lib/messageQueue.ts';
+import type { Files, Intent, MeInfo, Mode, RaceCandidate, SelectedElement, VersionInfo } from '../../shared/types.ts';
 import { ChatPanel, type ChatActions } from '../components/Chat.tsx';
 import { PreviewPanel, PreviewToolbar, type Device } from '../components/PreviewPanel.tsx';
 import { CodePanel } from '../components/CodePanel.tsx';
 import { HistoryDrawer } from '../components/HistoryDrawer.tsx';
 import { PublishButton } from '../components/PublishButton.tsx';
 import { RacePanel } from '../components/RacePanel.tsx';
+import { DiffView } from '../components/DiffView.tsx';
 import { ModelBadge } from '../components/ModelSettings.tsx';
 import { ConfirmDialog, Logo, Spinner, cn, useToast } from '../components/ui.tsx';
 
@@ -33,6 +35,11 @@ export default function Workspace() {
   const [restoreTarget, setRestoreTarget] = useState<VersionInfo | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
   const [me, setMe] = useState<MeInfo | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selection, setSelection] = useState<SelectedElement | null>(null);
+  /** Version whose changes (vs. the previous version) are being shown. */
+  const [compareId, setCompareId] = useState<string | null>(null);
+  const [compareFiles, setCompareFiles] = useState<{ from: Files; to: Files } | null>(null);
 
   useEffect(() => {
     api.me().then(setMe).catch(() => {});
@@ -77,22 +84,69 @@ export default function Workspace() {
     };
   }, [viewingOld?.id, projectId]);
 
+  const compareTo = compareId ? versions.find((v) => v.id === compareId) : undefined;
+  const compareFrom = compareTo ? versions.find((v) => v.number === compareTo.number - 1) : undefined;
+
+  useEffect(() => {
+    setCompareFiles(null);
+    if (!compareTo || !compareFrom) return;
+    let cancelled = false;
+    Promise.all([api.getVersion(projectId, compareFrom.id), api.getVersion(projectId, compareTo.id)])
+      .then(([a, b]) => !cancelled && setCompareFiles({ from: a.files, to: b.files }))
+      .catch((e) => toast('error', e.message));
+    return () => {
+      cancelled = true;
+    };
+  }, [compareTo?.id, compareFrom?.id, projectId, toast]);
+
+  const openCompare = (versionId: string) => {
+    setCompareId(versionId);
+    setTab('code');
+  };
+
   const codeFiles = viewingOld ? (viewingFiles ?? {}) : (live?.files ?? state.files);
   const codeLabel = viewingOld ? `Version ${viewingOld.number}` : live ? '工作区（实时）' : '当前版本';
 
+  // Leave select mode whenever the preview stops showing the editable current version.
+  useEffect(() => {
+    if (busy || viewingOld || tab !== 'preview') setSelecting(false);
+  }, [busy, viewingOld, tab]);
+
   const send = useCallback(
-    async (text: string, mode: Mode, errors?: string[]) => {
+    async (text: string, mode: Mode, errors?: string[], intent: Intent = 'build') => {
       try {
-        await api.sendMessage(projectId, text, mode, errors);
+        await api.sendMessage(projectId, text, mode, { errors, intent, element: errors ? undefined : (selection ?? undefined) });
         setViewingId(null);
+        if (!errors) setSelection(null);
         return true;
       } catch (e) {
         toast('error', (e as Error).message);
         return false;
       }
     },
-    [projectId, toast],
+    [projectId, toast, selection],
   );
+
+  const queue = useMessageQueue(
+    projectId,
+    !!project && project.status === 'idle' && !busy && state.status === 'ready',
+    async (item) => {
+      try {
+        await api.sendMessage(projectId, item.text, item.mode, { intent: item.intent });
+        setViewingId(null);
+        return true;
+      } catch (e) {
+        toast('error', `队列已暂停：${(e as Error).message}`);
+        return false;
+      }
+    },
+  );
+
+  const actionablePlanId = useMemo(() => {
+    if (busy) return null;
+    const last = [...messages].reverse().find((m) => m.kind === 'plan');
+    return last?.meta.plan?.status === 'pending' ? last.id : null;
+  }, [messages, busy]);
 
   const actions: ChatActions = useMemo(
     () => ({
@@ -105,11 +159,29 @@ export default function Workspace() {
         if (v) setRestoreTarget(v);
       },
       onOpenFile: (path) => {
+        setCompareId(null);
         setSelectedFile(path);
         setTab('code');
       },
+      onCompareVersion: openCompare,
+      actionablePlanId,
+      onApprovePlan: async (mid) => {
+        try {
+          await api.approvePlan(projectId, mid, project?.mode ?? 'engineer');
+          setViewingId(null);
+        } catch (e) {
+          toast('error', (e as Error).message);
+        }
+      },
+      onDeclinePlan: async (mid) => {
+        try {
+          await api.declinePlan(projectId, mid);
+        } catch (e) {
+          toast('error', (e as Error).message);
+        }
+      },
     }),
-    [versions],
+    [versions, actionablePlanId, projectId, project?.mode, toast],
   );
 
   const doRestore = async (v: VersionInfo) => {
@@ -198,7 +270,17 @@ export default function Workspace() {
         </div>
 
         <div className="flex items-center gap-2">
-          {tab === 'preview' && <PreviewToolbar device={device} onDevice={setDevice} onRefresh={() => setReloadKey((k) => k + 1)} versionId={previewVersionId} />}
+          {tab === 'preview' && (
+            <PreviewToolbar
+              device={device}
+              onDevice={setDevice}
+              onRefresh={() => setReloadKey((k) => k + 1)}
+              versionId={previewVersionId}
+              selecting={selecting}
+              canSelect={!!project.currentVersionId && !busy && !viewingOld && !racePending}
+              onToggleSelect={() => setSelecting((v) => !v)}
+            />
+          )}
           <ModelBadge me={me} compact />
           <PublishButton project={project} versions={versions} />
         </div>
@@ -215,14 +297,30 @@ export default function Workspace() {
             messages={messages}
             busy={busy}
             actions={actions}
-            onSend={(t, m) => send(t, m)}
+            onSend={(t, m, intent) => send(t, m, undefined, intent)}
             onStop={() => api.stop(projectId).catch(() => {})}
+            selection={selection}
+            onClearSelection={() => setSelection(null)}
+            queue={queue}
+            onSendNow={(id) => {
+              queue.prioritize(id);
+              queue.resume();
+              void api.stop(projectId).catch(() => {});
+            }}
           />
         </section>
 
         <section className="relative min-w-0 flex-1">
           {tab === 'race' && race ? (
             <RacePanel race={race} onSelect={selectCandidate} />
+          ) : tab === 'code' && compareTo && compareFrom ? (
+            <DiffView
+              fromLabel={`Version ${compareFrom.number}`}
+              toLabel={`Version ${compareTo.number}`}
+              from={compareFiles?.from ?? null}
+              to={compareFiles?.to ?? null}
+              onExit={() => setCompareId(null)}
+            />
           ) : tab === 'code' ? (
             <CodePanel files={codeFiles} selected={selectedFile} onSelect={setSelectedFile} writingPath={viewingOld ? null : (live?.writingPath ?? null)} label={codeLabel} />
           ) : (
@@ -236,6 +334,12 @@ export default function Workspace() {
               onBackToLatest={() => setViewingId(null)}
               onRestore={(v) => setRestoreTarget(v)}
               onResolve={(errors) => send(`修复预览中出现的 ${errors.length} 个错误`, 'engineer', errors)}
+              selecting={selecting}
+              onSelect={(el) => {
+                setSelection(el);
+                setSelecting(false);
+              }}
+              onSelectCancel={() => setSelecting(false)}
             />
           )}
           <HistoryDrawer
@@ -250,6 +354,7 @@ export default function Workspace() {
               if (tab === 'race') setTab('preview');
             }}
             onRestore={(v) => setRestoreTarget(v)}
+            onCompare={(v) => openCompare(v.id)}
           />
         </section>
       </div>

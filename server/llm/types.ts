@@ -53,6 +53,8 @@ export interface SessionOptions {
   maxTokens?: number;
   effort?: 'low' | 'medium' | 'high';
   signal?: AbortSignal;
+  /** Explicit model id; overrides the tier's default model. */
+  model?: string;
 }
 
 export interface ChatSession {

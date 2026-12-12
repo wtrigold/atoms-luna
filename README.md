@@ -19,7 +19,11 @@
 | **版本历史** | 预览任意历史版本、一键恢复；恢复会生成新版本，不丢失任何历史 | View and restore previous versions |
 | **自动校验** | Alex 调用 `finish` 时，服务端检查入口文件、本地引用、JS/内联脚本语法（acorn），失败则把错误交回 Alex 修复 | Check that your website works |
 | **问题报告 + Resolve**（延展） | 预览里的运行时错误会被探针捕获，左下角弹出问题报告，点 Resolve 由 Alex 定位并修复 | Report an issue |
-| **Race Mode**（延展） | 同一需求由 2～3 位工程师按不同设计方向并行开发，并排实时预览，选 “I'm loving this one” 作为 Version 1 | Compare approaches with Race Mode |
+| **Race Mode**（延展） | 同一需求由 2～3 位工程师并行开发，可以「比设计方向」（极简 / 活力 / 深色），也可以「比模型」（如 Opus / Sonnet / Haiku 各做一版）；并排实时预览，选 “I'm loving this one” 作为 Version 1 | Compare approaches with Race Mode |
+| **Plan 模式** | 打开 Plan 开关后，Mike 只规划、不写代码：信息不足时先提 1～3 个关键问题，然后给出结构化方案卡片（标题、概述、步骤）。用户可以批准、拒绝或继续回复修改方案，旧方案会标记为「已被替代」；批准后才按方案开始构建 | Plan mode |
+| **选择元素** | 在预览中点「选择元素」，悬停时高亮，点击后元素会作为上下文附在消息上，Alex 只针对该元素修改 | Select elements in preview |
+| **版本对比** | 版本卡片上的「改动」按钮可以查看该版本相对上一版本的逐行 diff，包括文件状态列表和增删行数 | Code and files（diff） |
+| **消息排队** | 团队工作时，新消息会进入队列，可以编辑、删除、上移或「立即发送」（会停止当前任务）。队列保存在浏览器中，刷新后仍在，空闲时自动依次发送；发送失败会暂停队列 | Queue messages |
 | **发布**（延展） | 生成稳定的公开链接 `/p/:slug`；当前版本更新后可以一键同步发布 | Publish your project |
 | **应用数据云端持久化**（亮点） | 生成的应用照常使用 `localStorage`，平台在运行时自动把数据同步到服务端，所以刷新、换设备后数据都还在；预览数据和线上发布数据相互隔离 | Atoms Cloud（简化版） |
 | **使用自己的 Key**（亮点） | 访客可以在「模型设置」里填自己的 Key（Anthropic、DeepSeek、通义千问、OpenAI 或任意兼容接口），先测试连接再保存。Key 只保存在浏览器里、随请求使用，服务端不存储；使用自带 Key 时不受每日额度限制。官方 Atoms 是由平台承担模型费用并按额度计费的，不支持自带 Key | — |
@@ -37,7 +41,7 @@
          │ /api/*                                │ /preview/v/:id/*  /p/:slug/*
 ┌────────┴───────────────────── Node (Hono) ─────┴───────────────────────┐
 │  Orchestrator ── Team: Mike → Emma → Bob → Alex │ Engineer: Alex       │
-│                  Race: N × Alex 并行（不同设计方向）                    │
+│                  Race: N × Alex 并行（不同设计方向/模型）                    │
 │  Engineer loop ── tool use: write_file / edit_file / read_file /       │
 │                   delete_file / finish(→ validate)                     │
 │  LLM provider ── Anthropic (Claude) │ OpenAI 兼容 │ Mock（离线）         │
@@ -100,7 +104,7 @@ BASE_URL=http://localhost:8790 npm run test:e2e
 npm run live-check   # 用真实模型跑一次工程师循环
 ```
 
-端到端脚本在真实浏览器里走完 12 个步骤：首页 → Team 模式生成 → 在预览中操作应用并验证数据持久化 → 代码视图 → 迭代出 V2 → 历史版本恢复 → 发布并在公开链接中写入数据 → 注入运行时错误 → Resolve 修复 → Race ×3 并选择候选 → 手机视图 → 项目列表。
+端到端脚本在真实浏览器里走完 17 个步骤：首页 → Team 模式生成 → 在预览中操作应用并验证数据持久化 → 代码视图 → 迭代出 V2 → 历史版本恢复 → 发布并在公开链接中写入数据 → 注入运行时错误 → Resolve 修复 → Race ×3 并选择候选 → 手机视图 → Plan 模式（提问 → 方案 → 批准构建）→ 选择元素定向修改 → 版本 diff → 消息排队自动发送 → 按模型 Race → 项目列表。
 
 ## 目录结构
 
@@ -125,5 +129,4 @@ test/                  单元测试与端到端脚本
 
 - 生成的应用限于纯前端，没有真正的后端或数据库表。下一步可以给生成的应用提供 `atoms.db` 集合 API，并接入鉴权。
 - 预览要等生成完成才刷新，可以改为每写完一个文件就热更新。
-- Plan 模式（先提问、再出方案卡片供用户审批）、消息排队、在预览中点选元素再修改，都已经在设计中，还没有实现。
 - 匿名身份绑定浏览器，换浏览器会看不到原来的项目；可以加“导出/认领项目”。

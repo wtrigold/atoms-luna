@@ -9,9 +9,18 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import * as db from './db.ts';
 import { activeRunCount, getRun, mergeLiveMessages, publish, subscribe } from './bus.ts';
-import { describeError, selectRaceCandidate, startRace, startTask, systemMessage } from './agents/orchestrator.ts';
+import {
+  approvePlan,
+  declinePlan,
+  describeError,
+  selectRaceCandidate,
+  startPlanning,
+  startRace,
+  startTask,
+  systemMessage,
+} from './agents/orchestrator.ts';
 import { serveAppFile } from './preview.ts';
-import { checkBaseURL, llm, providerFromUserConfig } from './llm/index.ts';
+import { checkBaseURL, llm, providerFromUserConfig, raceModels } from './llm/index.ts';
 import type { LlmProvider } from './llm/types.ts';
 import type { MeInfo, Snapshot, StreamEvent } from '../shared/types.ts';
 
@@ -121,17 +130,25 @@ const CreateBody = z.object({
   prompt: z.string().trim().min(2).max(4000),
   mode: z.enum(['engineer', 'team']).default('engineer'),
   race: z.number().int().min(0).max(3).default(0),
+  raceBy: z.enum(['direction', 'model']).default('direction'),
+  intent: z.enum(['build', 'plan']).default('build'),
   llm: LlmConfigSchema,
 });
 
 app.post('/api/projects', async (c) => {
   const body = CreateBody.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return fail(c, 400, '请输入至少 2 个字的需求描述。');
-  const { prompt, mode, race } = body.data;
-  const racing = race >= 2;
-  const cost = racing ? race : 1;
+  const { prompt, mode, intent, raceBy } = body.data;
   const own = userProvider(body.data.llm);
   if (own.error) return fail(c, 400, own.error);
+  // Racing models is capped by how many distinct models the configuration offers.
+  const models = raceBy === 'model' ? raceModels(own.provider ?? llm).length : Infinity;
+  const race = Math.min(body.data.race, models);
+  const racing = race >= 2 && intent === 'build';
+  if (body.data.race >= 2 && intent === 'build' && !racing) {
+    return fail(c, 400, '当前模型配置只有一个模型，无法按模型 Race。请在模型设置中分别填写两个不同的模型。');
+  }
+  const cost = racing ? race : 1;
   const blocked = checkCapacity(c, cost, !!own.provider);
   if (blocked) return blocked;
 
@@ -143,11 +160,12 @@ app.post('/api/projects', async (c) => {
     agent: null,
     kind: 'text',
     content: prompt,
-    meta: {},
+    meta: intent === 'plan' ? { intent } : {},
     status: 'done',
   });
   if (!own.provider) db.addUsage(c.get('visitorId'), cost);
-  if (racing) startRace(project.id, prompt, race, own.provider);
+  if (intent === 'plan') startPlanning(project.id, own.provider);
+  else if (racing) startRace(project.id, prompt, race, own.provider, raceBy);
   else startTask({ projectId: project.id, userMessage, mode, provider: own.provider });
   return c.json({ id: project.id });
 });
@@ -225,6 +243,15 @@ const MessageBody = z.object({
   content: z.string().trim().min(1).max(4000),
   mode: z.enum(['engineer', 'team']).default('engineer'),
   errors: z.array(z.string().max(2000)).max(10).optional(),
+  element: z
+    .object({
+      selector: z.string().max(500),
+      label: z.string().max(120),
+      text: z.string().max(300),
+      html: z.string().max(1500),
+    })
+    .optional(),
+  intent: z.enum(['build', 'plan']).default('build'),
   llm: LlmConfigSchema,
 });
 
@@ -240,28 +267,66 @@ app.post('/api/projects/:id/messages', async (c) => {
   const blocked = checkCapacity(c, 1, !!own.provider);
   if (blocked) return blocked;
 
-  const { content, mode, errors } = body.data;
+  const { content, mode, errors, element } = body.data;
   const resolve = !!errors?.length;
+  const planning = body.data.intent === 'plan' && !resolve;
   const userMessage = db.insertMessage({
     projectId: project.id,
     role: 'user',
     agent: null,
     kind: resolve ? 'resolve' : 'text',
     content,
-    meta: resolve ? { errors } : {},
+    meta: resolve ? { errors } : { ...(element ? { element } : {}), ...(planning ? { intent: 'plan' as const } : {}) },
     status: 'done',
   });
   publish(project.id, { type: 'message', message: userMessage });
   if (!own.provider) db.addUsage(c.get('visitorId'), 1);
+  if (planning) {
+    startPlanning(project.id, own.provider);
+    return c.json({ ok: true, message: userMessage });
+  }
   db.updateProject(project.id, { mode });
   startTask({
     projectId: project.id,
     userMessage,
     mode: resolve ? 'engineer' : mode,
     runtimeErrors: errors,
+    element,
     provider: own.provider,
   });
   return c.json({ ok: true, message: userMessage });
+});
+
+app.post('/api/projects/:id/plans/:mid/approve', async (c) => {
+  const project = ownedProject(c);
+  if (!project) return fail(c, 404, '项目不存在');
+  const body = z
+    .object({ mode: z.enum(['engineer', 'team']).default('engineer'), llm: LlmConfigSchema })
+    .safeParse(await c.req.json().catch(() => ({})));
+  if (!body.success) return fail(c, 400, '参数错误');
+  if (project.status !== 'idle' || getRun(project.id)) return fail(c, 409, '团队正在工作中，请稍后再试。');
+  const own = userProvider(body.data.llm);
+  if (own.error) return fail(c, 400, own.error);
+  const blocked = checkCapacity(c, 1, !!own.provider);
+  if (blocked) return blocked;
+  try {
+    approvePlan(project.id, c.req.param('mid'), body.data.mode, own.provider);
+  } catch (err) {
+    return fail(c, 400, (err as Error).message);
+  }
+  if (!own.provider) db.addUsage(c.get('visitorId'), 1);
+  return c.json({ ok: true });
+});
+
+app.post('/api/projects/:id/plans/:mid/decline', (c) => {
+  const project = ownedProject(c);
+  if (!project) return fail(c, 404, '项目不存在');
+  try {
+    declinePlan(project.id, c.req.param('mid'));
+  } catch (err) {
+    return fail(c, 400, (err as Error).message);
+  }
+  return c.json({ ok: true });
 });
 
 app.post('/api/projects/:id/stop', (c) => {

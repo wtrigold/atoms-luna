@@ -68,4 +68,24 @@ export function providerFromUserConfig(cfg: UserLlmConfig): LlmProvider {
   return { ...p, name: `${p.name} (自带 Key)` };
 }
 
+/** The same provider, but with a different model on the smart tier (used by Race by model). */
+export function withSmartModel(p: LlmProvider, model: string): LlmProvider {
+  return {
+    ...p,
+    models: { ...p.models, smart: model },
+    createSession: (opts) => p.createSession(opts.tier === 'smart' ? { ...opts, model } : opts),
+  };
+}
+
+/** Distinct coding models a provider can race against each other, strongest first. */
+export function raceModels(p: LlmProvider): string[] {
+  const list =
+    p.name === 'mock'
+      ? ['mock-opus', 'mock-sonnet', 'mock-haiku']
+      : p.name.startsWith('anthropic')
+        ? [p.models.smart, 'claude-sonnet-5-5', 'claude-haiku-5-5']
+        : [p.models.smart, p.models.fast];
+  return [...new Set(list.filter(Boolean))];
+}
+
 export type * from './types.ts';

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, Monitor, RefreshCw, RotateCcw, Smartphone, TriangleAlert, Wrench, ChevronDown, ChevronUp, X } from 'lucide-react';
+import { ExternalLink, Monitor, MousePointerClick, RefreshCw, RotateCcw, Smartphone, TriangleAlert, Wrench, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { previewUrl } from '../api.ts';
-import type { Message, VersionInfo } from '../../shared/types.ts';
+import type { Message, SelectedElement, VersionInfo } from '../../shared/types.ts';
 import { AGENTS } from '../../shared/types.ts';
 import { AgentAvatar, Spinner, cn } from './ui.tsx';
 
@@ -17,6 +17,9 @@ export function PreviewPanel(props: {
   onBackToLatest: () => void;
   onRestore: (v: VersionInfo) => void;
   onResolve: (errors: string[]) => void;
+  selecting: boolean;
+  onSelect: (el: SelectedElement) => void;
+  onSelectCancel: () => void;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [errors, setErrors] = useState<string[]>([]);
@@ -32,12 +35,28 @@ export function PreviewPanel(props: {
     setLoading(true);
   }, [src, props.reloadKey]);
 
+  // Keep the latest callbacks without re-subscribing the message listener.
+  const handlers = useRef(props);
+  handlers.current = props;
+
+  const postSelectMode = (on: boolean) =>
+    iframeRef.current?.contentWindow?.postMessage({ __atoms: 1, type: 'select-mode', on }, '*');
+
+  useEffect(() => {
+    postSelectMode(props.selecting);
+  }, [props.selecting]);
+
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (e.source !== iframeRef.current?.contentWindow) return;
-      const d = e.data as { __atoms?: number; type?: string; kind?: string; message?: string; stack?: string };
+      const d = e.data as { __atoms?: number; type?: string; kind?: string; message?: string; stack?: string; element?: SelectedElement };
       if (!d?.__atoms) return;
-      if (d.type === 'ready') setLoading(false);
+      if (d.type === 'ready') {
+        setLoading(false);
+        if (handlers.current.selecting) postSelectMode(true);
+      }
+      if (d.type === 'selected' && d.element) handlers.current.onSelect(d.element);
+      if (d.type === 'select-cancel') handlers.current.onSelectCancel();
       if (d.type === 'error') {
         const line = `[${d.kind}] ${d.message}${d.stack ? `\n${d.stack.split('\n').slice(0, 3).join('\n')}` : ''}`;
         setErrors((list) => (list.includes(line) || list.length >= 8 ? list : [...list, line]));
@@ -66,6 +85,14 @@ export function PreviewPanel(props: {
               返回最新
             </button>
           </div>
+        </div>
+      )}
+      {props.selecting && (
+        <div className="flex items-center gap-2 border-b border-brand-200 bg-brand-50 px-4 py-1.5 text-xs text-brand-700">
+          <MousePointerClick className="size-3.5" /> 点击预览中的任意元素来选中它，按 Esc 取消
+          <button onClick={props.onSelectCancel} className="ml-auto rounded px-1.5 py-0.5 hover:bg-brand-100">
+            取消
+          </button>
         </div>
       )}
       {props.busy && !props.viewingOld && (
@@ -137,9 +164,26 @@ export function PreviewToolbar(props: {
   onDevice: (d: Device) => void;
   onRefresh: () => void;
   versionId: string | null;
+  selecting: boolean;
+  canSelect: boolean;
+  onToggleSelect: () => void;
 }) {
   return (
     <div className="flex items-center gap-1">
+      <button
+        onClick={props.onToggleSelect}
+        disabled={!props.canSelect}
+        className={cn(
+          'flex items-center gap-1 rounded-md px-2 py-1.5 text-xs disabled:opacity-40',
+          props.selecting ? 'bg-brand-100 text-brand-700' : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800',
+        )}
+        title="选择元素：在预览中点选一个元素，再描述要怎么改"
+        aria-label="选择元素"
+        aria-pressed={props.selecting}
+      >
+        <MousePointerClick className="size-3.5" />
+        <span className="hidden xl:inline">选择元素</span>
+      </button>
       <div className="flex rounded-lg bg-zinc-100 p-0.5">
         {(['desktop', 'mobile'] as Device[]).map((d) => (
           <button

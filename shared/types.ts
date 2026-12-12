@@ -51,8 +51,33 @@ export type MessageKind =
   | 'build' // Alex's build turn (steps + version)
   | 'race' // race announcement
   | 'resolve' // user asked to fix runtime errors
+  | 'questions' // Mike's clarifying questions (plan mode)
+  | 'plan' // Mike's proposed plan awaiting approval (plan mode)
   | 'system'
   | 'error';
+
+/** An element the user picked in the live preview ("select element" editing). */
+export interface SelectedElement {
+  selector: string;
+  label: string;
+  text: string;
+  html: string;
+}
+
+export interface PlanStep {
+  title: string;
+  detail: string;
+}
+
+export interface Plan {
+  title: string;
+  summary: string;
+  steps: PlanStep[];
+  status: 'pending' | 'approved' | 'declined' | 'superseded';
+}
+
+/** Build = start building now; Plan = Mike clarifies and proposes a plan for approval first. */
+export type Intent = 'build' | 'plan';
 
 export interface MessageMeta {
   steps?: Step[];
@@ -63,6 +88,13 @@ export interface MessageMeta {
   errors?: string[];
   raceId?: string;
   model?: string;
+  element?: SelectedElement;
+  /** User message sent in plan mode. */
+  intent?: Intent;
+  questions?: string[];
+  plan?: Plan;
+  /** User message that approved a plan → id of the plan message. */
+  planId?: string;
 }
 
 export interface Message {
@@ -104,7 +136,11 @@ export interface RaceCandidate {
   summary: string;
   error: string | null;
   steps: Step[];
+  /** Set when racing models against each other (same brief, different model). */
+  model: string | null;
 }
+
+export type RaceBy = 'direction' | 'model';
 
 export interface Race {
   id: string;

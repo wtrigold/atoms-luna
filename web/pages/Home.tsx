@@ -2,10 +2,10 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { ArrowUp, Flag, Trash2, Sparkles } from 'lucide-react';
 import { api, previewUrl } from '../api.ts';
-import type { MeInfo, Mode, ProjectSummary } from '../../shared/types.ts';
+import type { MeInfo, Mode, ProjectSummary, RaceBy } from '../../shared/types.ts';
 import { AGENTS, type AgentId } from '../../shared/types.ts';
 import { AgentAvatar, ConfirmDialog, Logo, Spinner, cn, timeAgo, useToast } from '../components/ui.tsx';
-import { ModePicker } from '../components/ModePicker.tsx';
+import { ModePicker, PlanToggle } from '../components/ModePicker.tsx';
 import { ModelBadge } from '../components/ModelSettings.tsx';
 
 const TEMPLATES = [
@@ -23,6 +23,8 @@ export default function Home() {
   const [prompt, setPrompt] = useState('');
   const [mode, setMode] = useState<Mode>('team');
   const [race, setRace] = useState(0);
+  const [plan, setPlan] = useState(false);
+  const [raceBy, setRaceBy] = useState<RaceBy>('direction');
   const [raceMenu, setRaceMenu] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
@@ -48,7 +50,7 @@ export default function Home() {
     if (text.length < 2 || submitting) return;
     setSubmitting(true);
     try {
-      const { id } = await api.createProject(text, mode, race);
+      const { id } = await api.createProject(text, mode, plan ? 0 : race, plan ? 'plan' : 'build', raceBy);
       navigate(`/project/${id}`);
     } catch (e) {
       toast('error', (e as Error).message);
@@ -103,6 +105,13 @@ export default function Home() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ModePicker value={mode} onChange={setMode} disabled={race > 0} />
+                <PlanToggle
+                  value={plan}
+                  onChange={(v) => {
+                    setPlan(v);
+                    if (v) setRace(0);
+                  }}
+                />
                 <div className="relative">
                   <button
                     type="button"
@@ -114,15 +123,37 @@ export default function Home() {
                     title="Race Mode：同一需求并行生成多个候选，比较后选出最好的"
                   >
                     <Flag className="size-3.5" />
-                    {race ? `Race ×${race}` : 'Race Mode'}
+                    {race ? `Race ×${race}${raceBy === 'model' ? ' · 模型' : ''}` : 'Race Mode'}
                   </button>
                   {raceMenu && (
-                    <div className="absolute top-full left-0 z-10 mt-1 w-56 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
+                    <div className="absolute top-full left-0 z-10 mt-1 w-60 rounded-xl border border-zinc-200 bg-white p-1 shadow-lg">
+                      <div className="m-1 mb-1.5 flex rounded-lg bg-zinc-100 p-0.5 text-xs" role="radiogroup" aria-label="Race 维度">
+                        {(
+                          [
+                            ['direction', '比设计方向'],
+                            ['model', '比模型'],
+                          ] as const
+                        ).map(([v, label]) => (
+                          <button
+                            key={v}
+                            role="radio"
+                            aria-checked={raceBy === v}
+                            onClick={() => setRaceBy(v)}
+                            className={cn(
+                              'flex-1 rounded-md py-1 font-medium',
+                              raceBy === v ? 'bg-white text-zinc-900 shadow-sm' : 'text-zinc-500',
+                            )}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                       {[0, 2, 3].map((n) => (
                         <button
                           key={n}
                           onClick={() => {
                             setRace(n);
+                            if (n) setPlan(false);
                             setRaceMenu(false);
                           }}
                           className={cn(
@@ -132,7 +163,11 @@ export default function Home() {
                         >
                           {n === 0 ? '关闭' : `${n} 个候选并行`}
                           <div className="text-xs text-zinc-400">
-                            {n === 0 ? '常规单线开发' : `不同设计方向，消耗 ${n} 点额度`}
+                            {n === 0
+                              ? '常规单线开发'
+                              : raceBy === 'model'
+                                ? `同一需求，${n === 2 ? '两' : '三'}个模型各做一版`
+                                : `不同设计方向，消耗 ${n} 点额度`}
                           </div>
                         </button>
                       ))}

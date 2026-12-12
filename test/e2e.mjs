@@ -134,11 +134,78 @@ try {
   await shot('12-mobile');
   step('mobile preview');
 
-  // 11. Home lists projects
+  // 11. Plan mode: Mike asks, then proposes a plan; nothing is built until approval
+  await page.goto(BASE);
+  await page.getByPlaceholder(/描述你想做的应用/).fill('做一个待办应用');
+  await page.getByRole('switch', { name: 'Plan 模式' }).click();
+  await page.getByRole('button', { name: '开始生成' }).click();
+  await page.waitForURL(/\/project\//);
+  await page.getByText('需要你确认').waitFor({ timeout: 30_000 });
+  const answer = page.getByPlaceholder(/回答 Mike 的问题/);
+  await answer.fill('单个清单，不需要截止日期');
+  await answer.press('Enter');
+  const planCard = page.getByTestId('plan-card');
+  await planCard.getByText('待确认').waitFor({ timeout: 30_000 });
+  await shot('13-plan');
+  assert.equal(await page.getByText(/Version 1:/).count(), 0, 'nothing is built before approval');
+  await planCard.getByRole('button', { name: '批准并开始构建' }).click();
+  await page.getByText(/Version 1:/).waitFor({ timeout: 60_000 });
+  await planCard.getByText('已批准').waitFor();
+  step('plan mode: questions → plan → approve → Version 1');
+
+  // 12. Select an element in the preview and edit it
+  await page.getByRole('button', { name: '选择元素' }).click();
+  await page.getByText(/点击预览中的元素/).first().waitFor().catch(() => {});
+  await page.frameLocator('iframe[title="应用预览"]').locator('h1').click();
+  await page.getByRole('button', { name: '取消选中元素' }).waitFor();
+  await shot('14-element-selected');
+  const edit = page.getByPlaceholder(/描述你想对选中元素做的修改/);
+  await edit.fill('改成天蓝色');
+  await edit.press('Enter');
+  await page.getByText(/Version 2:/).waitFor({ timeout: 60_000 });
+  step('select element → targeted edit → Version 2');
+
+  // 13. Diff view of Version 2 against Version 1
+  await page.getByRole('button', { name: '改动' }).last().click();
+  await page.getByText('#0ea5e9').first().waitFor();
+  await page.getByText('#7c3aed').first().waitFor();
+  await shot('15-diff');
+  await page.getByRole('button', { name: '退出对比' }).click();
+  step('diff view shows the change between versions');
+
+  // 14. Message queue: messages sent while the team works are queued, then auto-sent
+  const box = page.getByPlaceholder(/描述你想要的修改/);
+  await box.fill('加一个页脚');
+  await box.press('Enter');
+  await page.getByRole('button', { name: '停止' }).waitFor();
+  const busyBox = page.getByPlaceholder(/新消息会排队/);
+  await busyBox.fill('排队的第二条需求');
+  await busyBox.press('Enter');
+  await page.getByTestId('message-queue').getByText('排队的第二条需求').waitFor();
+  await shot('16-queue');
+  await page.getByTestId('message-queue').waitFor({ state: 'detached', timeout: 60_000 });
+  await page.locator('.bg-zinc-900', { hasText: '排队的第二条需求' }).first().waitFor();
+  await page.getByRole('button', { name: '停止' }).waitFor({ state: 'detached', timeout: 60_000 });
+  step('queued message is sent automatically after the current run');
+
+  // 15. Race by model
+  await page.goto(BASE);
+  await page.getByPlaceholder(/描述你想做的应用/).fill('做一个番茄钟');
+  await page.getByRole('button', { name: 'Race Mode' }).click();
+  await page.getByRole('radio', { name: '比模型' }).click();
+  await page.getByRole('button', { name: /3 个候选并行/ }).click();
+  await page.getByRole('button', { name: '开始生成' }).click();
+  await page.waitForURL(/\/project\//);
+  for (const m of ['mock-opus', 'mock-sonnet', 'mock-haiku']) await page.getByText(m, { exact: true }).first().waitFor();
+  await page.getByText('全部完成，逐个体验后选出你最满意的一个').waitFor({ timeout: 90_000 });
+  await shot('17-race-models');
+  step('race by model: three models build the same brief');
+
+  // 16. Home lists projects
   await page.goto(BASE);
   await page.getByText('我的项目').waitFor();
   await page.waitForTimeout(1500);
-  await shot('13-home-projects');
+  await shot('18-home-projects');
   step('home lists projects');
 
   assert.deepEqual(errors, [], `page errors: ${errors.join('\n')}`);

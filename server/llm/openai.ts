@@ -22,7 +22,7 @@ export function createOpenAIProvider(o: ProviderOverrides = {}): LlmProvider {
     name: 'openai-compatible',
     models,
     createSession(opts) {
-      return new OpenAISession(client, opts.tier === 'smart' ? models.smart : models.fast, opts);
+      return new OpenAISession(client, opts.model ?? (opts.tier === 'smart' ? models.smart : models.fast), opts);
     },
   };
 }

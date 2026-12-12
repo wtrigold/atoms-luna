@@ -60,14 +60,16 @@ function CandidateCard(props: { candidate: RaceCandidate; focused: boolean; canP
   const c = props.candidate;
   const tools = c.steps.filter((s) => s.kind !== 'note');
   const current = [...c.steps].reverse().find((s) => s.kind !== 'note');
-  const [name, desc] = c.direction.split(' — ');
+  const [name, desc] = c.model ? [c.model, c.direction] : c.direction.split(' — ');
   return (
     <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
       <div className="flex items-center gap-2 border-b border-zinc-100 px-3 py-2">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-sm font-semibold">
             {c.label}
-            <span className="font-normal text-zinc-500">· {name}</span>
+            <span className={cn('font-normal text-zinc-500', c.model && 'rounded bg-zinc-100 px-1.5 font-mono text-[11px]')}>
+              {c.model ? name : `· ${name}`}
+            </span>
           </div>
           <div className="truncate text-[11px] text-zinc-400" title={desc}>
             {c.status === 'done' && c.title ? c.title : desc}

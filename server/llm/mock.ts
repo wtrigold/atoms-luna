@@ -48,6 +48,7 @@ class MockSession implements ChatSession {
       this.request = input;
       this.hasFiles = input.includes('<file path=');
     }
+    if (this.opts.tools?.some((t) => t.name === 'propose_plan')) return this.plan(handlers);
     if (!this.opts.tools?.length) {
       const text = `（Mock 模式）针对需求：${extractRequest(this.request).slice(0, 60)}\n\n- 目标：交付一个可用、简洁的 Web 应用\n- 核心功能：新增、完成、删除、筛选条目，数据本地持久化\n- 质量要求：移动端适配、空状态、无控制台报错`;
       await this.streamText(text, handlers);
@@ -91,6 +92,29 @@ class MockSession implements ChatSession {
         summary: this.hasFiles ? '- 将主题强调色改为天蓝色' : '- 新增、完成、删除待办\n- 按状态筛选\n- 数据自动持久化',
       },
     };
+    handlers.onToolStart?.(call.id, call.name);
+    return { text: '', toolCalls: [call], stopReason: 'tool_use' };
+  }
+
+  /** Plan mode: ask once, then propose a plan. */
+  private async plan(handlers: TurnHandlers): Promise<TurnResult> {
+    const asked = this.request.includes('Mike asked:');
+    const call = asked
+      ? {
+          id: `mock_plan_${Date.now()}`,
+          name: 'propose_plan',
+          input: {
+            title: '待办清单 MVP',
+            summary: '单页待办应用，数据保存在本地。',
+            steps: [
+              { title: '页面结构', detail: '标题、输入框、筛选栏和列表' },
+              { title: '交互逻辑', detail: '新增、完成、删除和按状态筛选' },
+              { title: '持久化', detail: '使用 localStorage 保存数据' },
+            ],
+          },
+        }
+      : { id: `mock_q_${Date.now()}`, name: 'ask_questions', input: { questions: ['需要支持多个清单吗？', '需要截止日期吗？'] } };
+    await this.streamText(asked ? '根据你的回答整理了方案：' : '开始之前想确认两点：', handlers);
     handlers.onToolStart?.(call.id, call.name);
     return { text: '', toolCalls: [call], stopReason: 'tool_use' };
   }

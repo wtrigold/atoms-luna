@@ -1,6 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import {
   ArrowUp,
+  ArrowUpToLine,
+  ChevronUp,
+  ListOrdered,
+  Pause,
+  Trash2,
   BookOpen,
   Check,
   ChevronDown,
@@ -10,9 +15,13 @@ import {
   FilePen,
   FileSearch,
   FileX2,
+  GitCompare,
+  ListChecks,
+  MessageCircleQuestion,
   Flag,
   History,
   LoaderCircle,
+  MousePointerClick,
   PenLine,
   RotateCcw,
   ShieldCheck,
@@ -21,14 +30,20 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { AGENTS, type Message, type Mode, type Project, type Step } from '../../shared/types.ts';
+import { AGENTS, type Intent, type Message, type Mode, type Plan, type Project, type SelectedElement, type Step } from '../../shared/types.ts';
 import { AgentAvatar, Markdown, Spinner, cn } from './ui.tsx';
-import { ModePicker } from './ModePicker.tsx';
+import { ModePicker, PlanToggle } from './ModePicker.tsx';
+import type { MessageQueue, QueuedMessage } from '../lib/messageQueue.ts';
 
 export interface ChatActions {
   onPreviewVersion: (versionId: string) => void;
   onRestoreVersion: (versionId: string, number: number) => void;
   onOpenFile: (path: string) => void;
+  onCompareVersion: (versionId: string) => void;
+  onApprovePlan: (messageId: string) => Promise<void>;
+  onDeclinePlan: (messageId: string) => Promise<void>;
+  /** Id of the only plan that can still be approved (latest pending, project idle). */
+  actionablePlanId: string | null;
 }
 
 export function ChatPanel(props: {
@@ -36,10 +51,18 @@ export function ChatPanel(props: {
   messages: Message[];
   busy: boolean;
   actions: ChatActions;
-  onSend: (text: string, mode: Mode) => Promise<boolean>;
+  onSend: (text: string, mode: Mode, intent: Intent) => Promise<boolean>;
   onStop: () => void;
+  selection: SelectedElement | null;
+  onClearSelection: () => void;
+  queue: MessageQueue;
+  onSendNow: (id: string) => void;
 }) {
   const { project, messages, busy } = props;
+  // Keep the composer in plan mode while Mike is waiting for answers or approval.
+  const lastAgentDone = [...messages].reverse().find((m) => m.role === 'agent');
+  const planning =
+    lastAgentDone?.kind === 'questions' || (lastAgentDone?.kind === 'plan' && lastAgentDone.meta.plan?.status === 'pending');
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
 
@@ -75,6 +98,11 @@ export function ChatPanel(props: {
         racing={project.status === 'racing'}
         onSend={props.onSend}
         onStop={props.onStop}
+        selection={props.selection}
+        onClearSelection={props.onClearSelection}
+        planning={planning}
+        queue={props.queue}
+        onSendNow={props.onSendNow}
       />
     </div>
   );
@@ -84,14 +112,30 @@ function Composer(props: {
   defaultMode: Mode;
   busy: boolean;
   racing: boolean;
-  onSend: (text: string, mode: Mode) => Promise<boolean>;
+  onSend: (text: string, mode: Mode, intent: Intent) => Promise<boolean>;
   onStop: () => void;
+  selection: SelectedElement | null;
+  onClearSelection: () => void;
+  planning: boolean;
+  queue: MessageQueue;
+  onSendNow: (id: string) => void;
 }) {
   const [text, setText] = useState('');
   const [mode, setMode] = useState<Mode>(props.defaultMode);
+  const [plan, setPlan] = useState(props.planning);
+
+  useEffect(() => {
+    setPlan(props.planning);
+  }, [props.planning]);
   const [sending, setSending] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
-  const disabled = props.busy || props.racing;
+  const disabled = props.racing;
+  // While the team works (or earlier messages are still waiting) new messages join the queue.
+  const queueing = props.busy || props.queue.items.length > 0;
+
+  useEffect(() => {
+    if (props.selection) ref.current?.focus();
+  }, [props.selection]);
 
   useEffect(() => {
     const el = ref.current;
@@ -103,8 +147,14 @@ function Composer(props: {
   const send = async () => {
     const t = text.trim();
     if (!t || disabled || sending) return;
+    const intent = plan ? 'plan' : 'build';
+    if (queueing) {
+      props.queue.add({ text: t, mode, intent });
+      setText('');
+      return;
+    }
     setSending(true);
-    const ok = await props.onSend(t, mode);
+    const ok = await props.onSend(t, mode, intent);
     setSending(false);
     if (ok) setText('');
   };
@@ -118,7 +168,16 @@ function Composer(props: {
 
   return (
     <div className="border-t border-zinc-200 bg-white p-3">
+      {props.queue.items.length > 0 && <QueueList queue={props.queue} busy={props.busy} onSendNow={props.onSendNow} />}
       <div className="rounded-xl border border-zinc-200 bg-white px-2.5 py-2 focus-within:border-brand-200 focus-within:ring-2 focus-within:ring-brand-50">
+        {props.selection && (
+          <div className="mb-1.5 flex items-center gap-1.5">
+            <ElementChip element={props.selection} />
+            <button onClick={props.onClearSelection} className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100" aria-label="取消选中元素">
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
         <textarea
           ref={ref}
           value={text}
@@ -126,18 +185,39 @@ function Composer(props: {
           onKeyDown={onKeyDown}
           rows={1}
           placeholder={
-            props.racing ? '请先在右侧选择一个 Race 候选…' : props.busy ? '团队工作中，完成后可继续提需求…' : '描述你想要的修改，例如：加一个深色模式切换'
+            props.racing
+              ? '请先在右侧选择一个 Race 候选…'
+              : props.busy
+                ? '团队工作中，新消息会排队，完成后自动发送…'
+                : props.planning
+                  ? '回答 Mike 的问题，或补充你的想法…'
+                  : plan
+                    ? '和 Mike 讨论你的想法，确认方案后再开始构建'
+                    : props.selection
+                      ? '描述你想对选中元素做的修改，例如：改成圆角绿色按钮'
+                      : '描述你想要的修改，例如：加一个深色模式切换'
           }
           className="max-h-44 w-full resize-none bg-transparent px-1 py-1 text-sm outline-none placeholder:text-zinc-400"
         />
         <div className="mt-1 flex items-center justify-between">
-          <ModePicker value={mode} onChange={setMode} />
-          {props.busy ? (
+          <div className="flex items-center gap-1.5">
+            <ModePicker value={mode} onChange={setMode} />
+            <PlanToggle value={plan} onChange={setPlan} />
+          </div>
+          {props.busy && !text.trim() ? (
             <button
               onClick={props.onStop}
               className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700"
             >
               <Square className="size-3 fill-current" /> 停止
+            </button>
+          ) : queueing ? (
+            <button
+              onClick={send}
+              disabled={!text.trim() || disabled}
+              className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:bg-zinc-200"
+            >
+              <ListOrdered className="size-3.5" /> 加入队列
             </button>
           ) : (
             <button
@@ -155,6 +235,89 @@ function Composer(props: {
   );
 }
 
+function QueueList({ queue, busy, onSendNow }: { queue: MessageQueue; busy: boolean; onSendNow: (id: string) => void }) {
+  return (
+    <div className="mb-2 rounded-xl border border-zinc-200 bg-zinc-50" data-testid="message-queue">
+      <div className="flex items-center gap-1.5 px-3 pt-2 pb-1 text-[11px] font-medium text-zinc-500">
+        <ListOrdered className="size-3.5" />
+        排队中的消息 · {queue.items.length}
+        {queue.paused ? (
+          <button onClick={queue.resume} className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-amber-700 hover:bg-amber-50">
+            <Pause className="size-3" /> 已暂停，点击继续
+          </button>
+        ) : (
+          <span className="ml-auto text-zinc-400">{busy ? '当前任务完成后依次发送' : '即将发送…'}</span>
+        )}
+      </div>
+      <ul className="max-h-40 space-y-1 overflow-y-auto px-1.5 pb-1.5">
+        {queue.items.map((item, i) => (
+          <QueueItem key={item.id} item={item} first={i === 0} queue={queue} busy={busy} onSendNow={onSendNow} />
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function QueueItem(props: { item: QueuedMessage; first: boolean; queue: MessageQueue; busy: boolean; onSendNow: (id: string) => void }) {
+  const { item, queue } = props;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(item.text);
+  const save = () => {
+    const t = draft.trim();
+    if (t) queue.update(item.id, t);
+    else setDraft(item.text);
+    setEditing(false);
+  };
+  const btn = 'rounded p-1 text-zinc-400 hover:bg-white hover:text-zinc-700';
+  return (
+    <li className="group flex items-start gap-1.5 rounded-lg bg-white px-2 py-1.5 text-xs shadow-xs">
+      {item.intent === 'plan' && <ListChecks className="mt-0.5 size-3.5 shrink-0 text-amber-600" aria-label="Plan" />}
+      {editing ? (
+        <textarea
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={save}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              save();
+            }
+            if (e.key === 'Escape') {
+              setDraft(item.text);
+              setEditing(false);
+            }
+          }}
+          rows={2}
+          className="min-w-0 flex-1 resize-none rounded border border-zinc-200 px-1.5 py-1 outline-none"
+        />
+      ) : (
+        <button onClick={() => setEditing(true)} className="min-w-0 flex-1 text-left break-words whitespace-pre-wrap text-zinc-700" title="点击编辑">
+          {item.text}
+        </button>
+      )}
+      <div className="flex shrink-0 items-center opacity-70 group-hover:opacity-100">
+        {!props.first && (
+          <button onClick={() => queue.moveUp(item.id)} className={btn} aria-label="上移" title="上移">
+            <ChevronUp className="size-3.5" />
+          </button>
+        )}
+        {props.busy && (
+          <button onClick={() => props.onSendNow(item.id)} className={btn} aria-label="立即发送" title="停止当前任务并立即发送这条">
+            <ArrowUpToLine className="size-3.5" />
+          </button>
+        )}
+        <button onClick={() => setEditing(true)} className={btn} aria-label="编辑" title="编辑">
+          <PenLine className="size-3.5" />
+        </button>
+        <button onClick={() => queue.remove(item.id)} className={btn} aria-label="删除" title="删除">
+          <Trash2 className="size-3.5" />
+        </button>
+      </div>
+    </li>
+  );
+}
+
 // ---------- messages ----------
 
 function MessageItem({ message: m, project, actions }: { message: Message; project: Project; actions: ChatActions }) {
@@ -165,6 +328,16 @@ function MessageItem({ message: m, project, actions }: { message: Message; proje
           {m.kind === 'resolve' && (
             <div className="mb-1 flex items-center gap-1.5 text-xs text-amber-300">
               <Wrench className="size-3.5" /> 自动修复
+            </div>
+          )}
+          {m.meta.intent === 'plan' && (
+            <div className="mb-1 flex items-center gap-1.5 text-xs text-amber-300">
+              <ListChecks className="size-3.5" /> Plan
+            </div>
+          )}
+          {m.meta.element && (
+            <div className="mb-1.5">
+              <ElementChip element={m.meta.element} dark />
             </div>
           )}
           {m.content}
@@ -207,6 +380,25 @@ function MessageItem({ message: m, project, actions }: { message: Message; proje
           <DocCard message={m} />
         ) : m.kind === 'build' ? (
           <BuildBody message={m} project={project} actions={actions} />
+        ) : m.kind === 'plan' && m.meta.plan ? (
+          <>
+            {m.content && <Markdown className="mb-2 text-zinc-700">{m.content}</Markdown>}
+            <PlanCard message={m} plan={m.meta.plan} actions={actions} />
+          </>
+        ) : m.kind === 'questions' && m.meta.questions ? (
+          <>
+            {m.content && <Markdown className="mb-2 text-zinc-700">{m.content}</Markdown>}
+            <div className="rounded-xl border border-amber-200 bg-amber-50/60 px-3.5 py-2.5">
+              <div className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-amber-700">
+                <MessageCircleQuestion className="size-3.5" /> 需要你确认
+              </div>
+              <ol className="list-decimal space-y-1 pl-5 text-sm text-zinc-700">
+                {m.meta.questions.map((q, i) => (
+                  <li key={i}>{q}</li>
+                ))}
+              </ol>
+            </div>
+          </>
         ) : m.kind === 'race' ? (
           <div className="rounded-xl border border-brand-100 bg-brand-50/50 px-3.5 py-2.5">
             <div className="mb-1 flex items-center gap-1.5 text-xs font-medium text-brand-700">
@@ -226,6 +418,74 @@ function MessageItem({ message: m, project, actions }: { message: Message; proje
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+const PLAN_STATUS: Record<Plan['status'], { label: string; cls: string }> = {
+  pending: { label: '待确认', cls: 'bg-amber-100 text-amber-700' },
+  approved: { label: '已批准', cls: 'bg-emerald-100 text-emerald-700' },
+  declined: { label: '已拒绝', cls: 'bg-zinc-100 text-zinc-500' },
+  superseded: { label: '已被新方案替代', cls: 'bg-zinc-100 text-zinc-500' },
+};
+
+function PlanCard({ message: m, plan, actions }: { message: Message; plan: Plan; actions: ChatActions }) {
+  const [pending, setPending] = useState<'approve' | 'decline' | null>(null);
+  const actionable = actions.actionablePlanId === m.id && plan.status === 'pending';
+  const status = PLAN_STATUS[plan.status];
+  const act = async (kind: 'approve' | 'decline') => {
+    setPending(kind);
+    try {
+      await (kind === 'approve' ? actions.onApprovePlan(m.id) : actions.onDeclinePlan(m.id));
+    } finally {
+      setPending(null);
+    }
+  };
+  return (
+    <div
+      className={cn('overflow-hidden rounded-xl border bg-white', plan.status === 'pending' ? 'border-amber-200' : 'border-zinc-200')}
+      data-testid="plan-card"
+    >
+      <div className="flex items-center gap-2 border-b border-zinc-100 bg-zinc-50/60 px-3.5 py-2">
+        <ListChecks className="size-3.5 text-zinc-500" />
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-zinc-800">{plan.title}</span>
+        <span className={cn('rounded px-1.5 py-0.5 text-[11px] font-medium', status.cls)}>{status.label}</span>
+      </div>
+      <div className={cn('px-3.5 py-2.5', plan.status === 'superseded' && 'opacity-60')}>
+        {plan.summary && <p className="mb-2 text-sm text-zinc-600">{plan.summary}</p>}
+        <ol className="space-y-1.5">
+          {plan.steps.map((s, i) => (
+            <li key={i} className="flex gap-2 text-sm">
+              <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-zinc-100 text-[11px] font-medium text-zinc-500">
+                {i + 1}
+              </span>
+              <span className="min-w-0">
+                <span className="font-medium text-zinc-800">{s.title}</span>
+                {s.detail && <span className="text-zinc-500"> — {s.detail}</span>}
+              </span>
+            </li>
+          ))}
+        </ol>
+      </div>
+      {actionable && (
+        <div className="flex items-center gap-2 border-t border-zinc-100 px-3.5 py-2">
+          <button
+            onClick={() => act('approve')}
+            disabled={!!pending}
+            className="flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+          >
+            {pending === 'approve' ? <Spinner className="size-3" /> : <Check className="size-3.5" />} 批准并开始构建
+          </button>
+          <button
+            onClick={() => act('decline')}
+            disabled={!!pending}
+            className="rounded-lg px-3 py-1.5 text-xs font-medium text-zinc-500 hover:bg-zinc-100 disabled:opacity-50"
+          >
+            拒绝
+          </button>
+          <span className="ml-auto text-[11px] text-zinc-400">也可以直接回复来修改方案</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -367,6 +627,15 @@ function VersionCard({ message: m, project, actions }: { message: Message; proje
       >
         <Eye className="size-3.5" /> 预览
       </button>
+      {m.meta.versionNumber! > 1 && (
+        <button
+          onClick={() => actions.onCompareVersion(m.meta.versionId!)}
+          className="flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-zinc-600 hover:bg-white"
+          title="查看相对上一版本的代码改动"
+        >
+          <GitCompare className="size-3.5" /> 改动
+        </button>
+      )}
       {!isCurrent && (
         <button
           onClick={() => actions.onRestoreVersion(m.meta.versionId!, m.meta.versionNumber!)}
@@ -377,6 +646,22 @@ function VersionCard({ message: m, project, actions }: { message: Message; proje
         </button>
       )}
     </div>
+  );
+}
+
+function ElementChip({ element, dark }: { element: SelectedElement; dark?: boolean }) {
+  return (
+    <span
+      className={cn(
+        'inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px]',
+        dark ? 'bg-white/15 text-zinc-200' : 'bg-brand-50 text-brand-700',
+      )}
+      title={element.selector}
+    >
+      <MousePointerClick className="size-3 shrink-0" />
+      <code className="font-mono">{element.label}</code>
+      {element.text && <span className="truncate opacity-80">「{element.text.slice(0, 24)}」</span>}
+    </span>
   );
 }
 
