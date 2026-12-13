@@ -11,7 +11,9 @@ import type {
   RaceCandidate,
   Version,
   VersionInfo,
+  TokenUsage,
 } from '../shared/types.ts';
+import { addUsage as sumUsage } from '../shared/types.ts';
 
 const DATA_DIR = process.env.DATA_DIR || join(process.cwd(), 'data');
 mkdirSync(DATA_DIR, { recursive: true });
@@ -102,8 +104,11 @@ CREATE TABLE IF NOT EXISTS usage (
 `);
 
 // Lightweight migrations for databases created by earlier versions.
+const projectCols = (db.prepare('PRAGMA table_info(projects)').all() as { name: string }[]).map((c) => c.name);
+if (!projectCols.includes('usage')) db.exec(`ALTER TABLE projects ADD COLUMN usage TEXT NOT NULL DEFAULT '{"input":0,"output":0}'`);
 const candidateCols = (db.prepare('PRAGMA table_info(race_candidates)').all() as { name: string }[]).map((c) => c.name);
 if (!candidateCols.includes('model')) db.exec('ALTER TABLE race_candidates ADD COLUMN model TEXT');
+if (!candidateCols.includes('usage')) db.exec('ALTER TABLE race_candidates ADD COLUMN usage TEXT');
 
 export function newId(prefix: string, bytes = 8): string {
   return `${prefix}_${randomBytes(bytes).toString('base64url')}`;
@@ -126,6 +131,7 @@ function toProject(r: Row): Project {
     publishSlug: (r.publish_slug as string) ?? null,
     publishedVersionId: (r.published_version_id as string) ?? null,
     raceId: (r.race_id as string) ?? null,
+    usage: r.usage ? JSON.parse(r.usage as string) : { input: 0, output: 0 },
     createdAt: r.created_at as number,
     updatedAt: r.updated_at as number,
   };
@@ -190,6 +196,14 @@ export function updateProject(id: string, patch: Partial<Project>): Project {
   values.push(now());
   db.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`).run(...values, id);
   return getProject(id)!;
+}
+
+/** Add one model call's tokens to the project's running total. */
+export function addProjectUsage(id: string, usage: TokenUsage): Project | null {
+  const project = getProject(id);
+  if (!project) return null;
+  db.prepare('UPDATE projects SET usage = ? WHERE id = ?').run(JSON.stringify(sumUsage(project.usage, usage)), id);
+  return getProject(id);
 }
 
 export function deleteProject(id: string): void {
@@ -313,6 +327,7 @@ function toCandidate(r: Row): RaceCandidate {
     error: (r.error as string) ?? null,
     steps: JSON.parse(r.steps as string),
     model: (r.model as string) ?? null,
+    usage: r.usage ? JSON.parse(r.usage as string) : null,
   };
 }
 
@@ -349,13 +364,13 @@ export function updateRace(id: string, patch: { status?: Race['status']; selecte
 
 export function updateCandidate(
   id: string,
-  patch: Partial<Pick<RaceCandidate, 'status' | 'title' | 'summary' | 'error' | 'steps'>> & { files?: Files },
+  patch: Partial<Pick<RaceCandidate, 'status' | 'title' | 'summary' | 'error' | 'steps' | 'usage'>> & { files?: Files },
 ): void {
-  const map: Record<string, string> = { status: 'status', title: 'title', summary: 'summary', error: 'error', steps: 'steps', files: 'files' };
+  const map: Record<string, string> = { status: 'status', title: 'title', summary: 'summary', error: 'error', steps: 'steps', files: 'files', usage: 'usage' };
   for (const [k, v] of Object.entries(patch)) {
     const col = map[k];
     if (!col) continue;
-    const value = k === 'steps' || k === 'files' ? JSON.stringify(v) : (v as string | null);
+    const value = k === 'steps' || k === 'files' || k === 'usage' ? JSON.stringify(v) : (v as string | null);
     db.prepare(`UPDATE race_candidates SET ${col} = ? WHERE id = ?`).run(value, id);
   }
 }

@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { AGENTS, type AgentId } from '../../shared/types.ts';
+import { totalTokens, type TokenUsage } from '../../shared/types.ts';
 
 export function cn(...xs: (string | false | null | undefined)[]) {
   return xs.filter(Boolean).join(' ');
@@ -135,4 +136,38 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Logo({ className }: { className?: string }) {
   return <img src="/favicon.svg" alt="" className={className ?? 'size-7'} />;
+}
+
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}k`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+/** Multi-line breakdown shown on hover. */
+export function usageDetail(u: TokenUsage, extra: (string | false | undefined)[] = []): string {
+  return [
+    `输入 ${u.input.toLocaleString()}`,
+    `输出 ${u.output.toLocaleString()}`,
+    u.cacheRead ? `缓存命中 ${u.cacheRead.toLocaleString()}` : '',
+    u.cacheWrite ? `缓存写入 ${u.cacheWrite.toLocaleString()}` : '',
+    u.calls ? `${u.calls} 次模型调用` : '',
+    ...extra,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function TokenBadge({ usage, extra, className }: { usage: TokenUsage | null | undefined; extra?: (string | false | undefined)[]; className?: string }) {
+  const total = totalTokens(usage);
+  if (!usage || !total) return null;
+  return (
+    <span
+      className={cn('inline-flex items-center gap-1 rounded bg-zinc-100 px-1.5 text-[11px] text-zinc-500 tabular-nums', className)}
+      title={usageDetail(usage, extra)}
+      data-testid="token-badge"
+    >
+      {formatTokens(total)} tokens
+    </span>
+  );
 }

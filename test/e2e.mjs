@@ -53,6 +53,15 @@ try {
   await page.getByRole('button', { name: /已处理 \d+ 个步骤/ }).first().click(); // collapse again
   step('self-test (test_app) and runtime check appear in the steps');
 
+  // Token usage: per agent message and the project total in the header
+  const badges = page.getByTestId('token-badge');
+  await badges.first().waitFor();
+  assert.ok((await badges.count()) >= 5, 'header + Mike/Emma/Bob/Alex show token usage');
+  const alexBadgeTitle = await badges.last().getAttribute('title');
+  assert.match(alexBadgeTitle, /输入 [\d,]+/);
+  assert.match(alexBadgeTitle, /使用平台额度/);
+  step('token usage shown per agent message and per project');
+
   // 3. Interact with the generated app inside the preview iframe; data persists via storage sync
   const app = page.frameLocator('iframe[title="应用预览"]');
   await app.locator('#input').fill('买咖啡');

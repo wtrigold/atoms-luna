@@ -33,7 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { AGENTS, type Intent, type Message, type Mode, type Plan, type Project, type SelectedElement, type Step } from '../../shared/types.ts';
-import { AgentAvatar, Markdown, Spinner, cn } from './ui.tsx';
+import { AgentAvatar, Markdown, Spinner, TokenBadge, cn } from './ui.tsx';
 import { ModePicker, PlanToggle } from './ModePicker.tsx';
 import type { MessageQueue, QueuedMessage } from '../lib/messageQueue.ts';
 
@@ -375,6 +375,11 @@ function MessageItem({ message: m, project, actions }: { message: Message; proje
         <div className="mb-1 flex items-center gap-1.5 text-xs">
           <span className="font-semibold text-zinc-800">{agent.name}</span>
           <span className="text-zinc-400">| {agent.role}</span>
+          <TokenBadge
+            usage={m.meta.usage}
+            className="ml-auto"
+            extra={[m.meta.model && `模型 ${m.meta.model}`, m.meta.usage && (m.meta.ownKey ? '由你的 Key 支付' : '使用平台额度')]}
+          />
           {m.status === 'stopped' && <span className="rounded bg-zinc-100 px-1.5 text-zinc-500">已停止</span>}
           {m.status === 'error' && <span className="rounded bg-rose-50 px-1.5 text-rose-600">出错</span>}
         </div>

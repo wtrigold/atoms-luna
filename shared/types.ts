@@ -6,6 +6,32 @@ export type ProjectStatus = 'idle' | 'running' | 'racing';
 
 export type Files = Record<string, string>;
 
+/** Token usage, summed over one or more model calls. */
+export interface TokenUsage {
+  /** Prompt tokens at the normal rate (excludes cache reads/writes). */
+  input: number;
+  output: number;
+  /** Prompt tokens served from the provider's prompt cache. */
+  cacheRead?: number;
+  /** Prompt tokens written to the cache (Anthropic only). */
+  cacheWrite?: number;
+  /** Number of model calls included. */
+  calls?: number;
+}
+
+export function addUsage(a: TokenUsage | undefined | null, b: TokenUsage): TokenUsage {
+  return {
+    input: (a?.input ?? 0) + b.input,
+    output: (a?.output ?? 0) + b.output,
+    cacheRead: (a?.cacheRead ?? 0) + (b.cacheRead ?? 0),
+    cacheWrite: (a?.cacheWrite ?? 0) + (b.cacheWrite ?? 0),
+    calls: (a?.calls ?? 0) + (b.calls ?? 1),
+  };
+}
+
+export const totalTokens = (u: TokenUsage | undefined | null): number =>
+  u ? u.input + u.output + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0) : 0;
+
 export interface Project {
   id: string;
   title: string;
@@ -16,6 +42,8 @@ export interface Project {
   publishSlug: string | null;
   publishedVersionId: string | null;
   raceId: string | null;
+  /** All model calls made for this project, whoever's key paid for them. */
+  usage: TokenUsage;
   createdAt: number;
   updatedAt: number;
 }
@@ -97,6 +125,10 @@ export interface MessageMeta {
   plan?: Plan;
   /** User message that approved a plan → id of the plan message. */
   planId?: string;
+  /** Tokens used to produce this agent message. */
+  usage?: TokenUsage;
+  /** The visitor's own API key paid for this message (vs. the platform key). */
+  ownKey?: boolean;
 }
 
 export interface Message {
@@ -140,6 +172,7 @@ export interface RaceCandidate {
   steps: Step[];
   /** Set when racing models against each other (same brief, different model). */
   model: string | null;
+  usage: TokenUsage | null;
 }
 
 export type RaceBy = 'direction' | 'model';

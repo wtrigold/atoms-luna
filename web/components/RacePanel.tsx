@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Heart, Maximize2, Minimize2, TriangleAlert, Trophy } from 'lucide-react';
 import { candidateUrl } from '../api.ts';
 import type { Race, RaceCandidate } from '../../shared/types.ts';
-import { ConfirmDialog, Spinner, cn } from './ui.tsx';
+import { ConfirmDialog, Spinner, TokenBadge, cn } from './ui.tsx';
 
 export function RacePanel({ race, onSelect }: { race: Race; onSelect: (c: RaceCandidate) => Promise<void> }) {
   const [confirm, setConfirm] = useState<RaceCandidate | null>(null);
@@ -71,8 +71,11 @@ function CandidateCard(props: { candidate: RaceCandidate; focused: boolean; canP
               {c.model ? name : `· ${name}`}
             </span>
           </div>
-          <div className="truncate text-[11px] text-zinc-400" title={desc}>
-            {c.status === 'done' && c.title ? c.title : desc}
+          <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+            <span className="truncate" title={desc}>
+              {c.status === 'done' && c.title ? c.title : desc}
+            </span>
+            <TokenBadge usage={c.usage} className="shrink-0" />
           </div>
         </div>
         {c.status === 'done' && (

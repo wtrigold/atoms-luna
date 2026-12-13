@@ -3,7 +3,7 @@ import type { LlmProvider } from '../llm/types.ts';
 import * as db from '../db.ts';
 import { endRun, persistNow, persistSoon, publish, setLiveFiles, startRun, type RunState } from '../bus.ts';
 import { z } from 'zod';
-import type { AgentId, Files, Message, MessageKind, Mode, Plan, Race, RaceBy, SelectedElement, Step } from '../../shared/types.ts';
+import { addUsage, type AgentId, type Files, type Message, type MessageKind, type Mode, type Plan, type Race, type RaceBy, type SelectedElement, type Step, type TokenUsage } from '../../shared/types.ts';
 import { BOB_SYSTEM, EMMA_SYSTEM, MIKE_PLAN_SYSTEM, MIKE_PLAN_TOOLS, MIKE_SYSTEM, RACE_DIRECTIONS } from './prompts.ts';
 import { runEngineer } from './engineer.ts';
 
@@ -64,6 +64,17 @@ export function systemMessage(projectId: string, content: string, meta: Message[
 
 function setStatus(projectId: string, status: 'idle' | 'running' | 'racing') {
   publish(projectId, { type: 'project', project: db.updateProject(projectId, { status }) });
+}
+
+/** Attribute one model call's tokens to a message (if any) and the project total. */
+function recordUsage(run: RunState, provider: LlmProvider, message: Message | null, usage: TokenUsage | undefined) {
+  if (!usage) return;
+  if (message) {
+    message.meta.usage = addUsage(message.meta.usage, usage);
+    message.meta.ownKey = !!provider.ownKey;
+  }
+  const project = db.addProjectUsage(run.projectId, usage);
+  if (project) publish(run.projectId, { type: 'project', project });
 }
 
 const fence = (tag: string, body: string) => `<${tag}>\n${body}\n</${tag}>`;
@@ -136,13 +147,14 @@ async function runPlanner(
   const message = agentMessage(run, agent, kind, '', { handoff, model: provider.models.fast });
   const session = provider.createSession({ tier: 'fast', system, maxTokens: 4000, effort: 'low', signal: run.controller.signal });
   try {
-    await session.send(input, {
+    const res = await session.send(input, {
       onText: (delta) => {
         message.content += delta;
         publish(run.projectId, { type: 'delta', messageId: message.id, text: delta });
         persistSoon(message);
       },
     });
+    recordUsage(run, provider, message, res.usage);
     message.content = message.content.trim();
     finishMessage(run, message);
     return message.content;
@@ -257,6 +269,10 @@ async function runTask(run: RunState, { projectId, userMessage, mode, runtimeErr
         onFileDelete: (path) => {
           if (run.live) delete run.live.files[path];
           publish(projectId, { type: 'file_delete', path });
+        },
+        onUsage: (u) => {
+          recordUsage(run, provider, msg, u);
+          touch();
         },
       },
     });
@@ -374,6 +390,7 @@ async function runPlanning(run: RunState, provider: LlmProvider): Promise<void> 
         persistSoon(message);
       },
     });
+    recordUsage(run, provider, message, res.usage);
     message.content = message.content.trim();
     const call = res.toolCalls.find((c) => c.name === 'propose_plan' || c.name === 'ask_questions');
     const plan = call?.name === 'propose_plan' ? PlanInput.safeParse(call.input) : null;
@@ -475,8 +492,9 @@ export function startRace(
 
   const jobs = race.candidates.map(async (c) => {
     const steps: Step[] = [];
+    let usage: TokenUsage | null = null;
     const save = throttle(() => {
-      db.updateCandidate(c.id, { steps });
+      db.updateCandidate(c.id, { steps, usage });
       publishRace();
     }, 300);
     try {
@@ -487,7 +505,14 @@ export function startRace(
         direction: c.model ? undefined : c.direction,
         signal: run.controller.signal,
         steps,
-        hooks: { touch: save },
+        hooks: {
+          touch: save,
+          onUsage: (u) => {
+            usage = addUsage(usage, u);
+            recordUsage(run, provider, null, u);
+            save();
+          },
+        },
       });
       save.flush();
       const ok = !result.stopped && !!result.files['index.html'];

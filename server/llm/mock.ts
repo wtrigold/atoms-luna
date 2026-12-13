@@ -44,6 +44,14 @@ class MockSession implements ChatSession {
   }
 
   async send(input: string | ToolResult[], handlers: TurnHandlers = {}): Promise<TurnResult> {
+    const res = await this.turnOnce(input, handlers);
+    // Rough estimate (~4 chars per token) so usage tracking can be exercised offline.
+    const inChars = typeof input === 'string' ? input.length : input.reduce((n, r) => n + r.content.length, 0);
+    const outChars = res.text.length + res.toolCalls.reduce((n, c) => n + JSON.stringify(c.input).length, 0);
+    return { ...res, usage: { input: Math.ceil(inChars / 4) + 500, output: Math.ceil(outChars / 4) + 20, cacheRead: 0 } };
+  }
+
+  private async turnOnce(input: string | ToolResult[], handlers: TurnHandlers): Promise<TurnResult> {
     this.turn++;
     if (typeof input === 'string') {
       this.request = input;

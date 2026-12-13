@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { LlmProvider, ToolCall, ToolResult } from '../llm/types.ts';
-import type { Files, Step } from '../../shared/types.ts';
+import { addUsage, type Files, type Step, type TokenUsage } from '../../shared/types.ts';
 import { ALEX_TOOLS, alexSystem } from './prompts.ts';
 import { validateApp } from './validate.ts';
 import { formatReport, selfTestAvailable, testApp, type TestAction } from './browser.ts';
@@ -15,6 +15,8 @@ export interface EngineerHooks {
   /** A file is being written (partial) or was finalized. */
   onFile?: (path: string, content: string, done: boolean) => void;
   onFileDelete?: (path: string) => void;
+  /** Called after every model call with that call's token usage. */
+  onUsage?: (usage: TokenUsage) => void;
 }
 
 export interface EngineerResult {
@@ -24,6 +26,8 @@ export interface EngineerResult {
   summary: string;
   appName: string | null;
   stopped: boolean;
+  /** Tokens used across all turns (null if the provider reported none). */
+  usage: TokenUsage | null;
 }
 
 const WriteInput = z.object({ path: z.string().min(1), content: z.string() });
@@ -106,6 +110,7 @@ export async function runEngineer(opts: {
   let validationRetries = 0;
   let nudged = false;
   let input: string | ToolResult[] = opts.prompt;
+  let usage: TokenUsage | null = null;
   const changed = () => JSON.stringify(working) !== original;
 
   const result = (stopped: boolean): EngineerResult => ({
@@ -115,6 +120,7 @@ export async function runEngineer(opts: {
     summary,
     appName,
     stopped,
+    usage,
   });
 
   try {
@@ -152,6 +158,11 @@ export async function runEngineer(opts: {
           hooks.touch();
         },
       });
+
+      if (res.usage) {
+        usage = addUsage(usage, res.usage);
+        hooks.onUsage?.(res.usage);
+      }
 
       if (res.stopReason === 'refusal') throw new Error('模型拒绝了这个请求，请换一种描述方式。');
 

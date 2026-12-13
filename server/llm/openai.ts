@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import { ToolInputAccumulator, parsePartial } from './partial.ts';
 import type { ProviderOverrides } from './anthropic.ts';
-import type { ChatSession, LlmProvider, SessionOptions, StopReason, ToolResult, TurnHandlers, TurnResult } from './types.ts';
+import type { ChatSession, LlmProvider, SessionOptions, StopReason, TokenUsage, ToolResult, TurnHandlers, TurnResult } from './types.ts';
 
 /**
  * Any OpenAI-compatible Chat Completions endpoint (OpenAI, DeepSeek, Qwen/DashScope,
@@ -34,6 +34,8 @@ class OpenAISession implements ChatSession {
   private client: OpenAI;
   private model: string;
   private opts: SessionOptions;
+  /** Ask for usage in the stream; dropped if a gateway rejects the option. */
+  private streamUsage = true;
 
   constructor(client: OpenAI, model: string, opts: SessionOptions) {
     this.client = client;
@@ -56,23 +58,44 @@ class OpenAISession implements ChatSession {
       function: { name: t.name, description: t.description, parameters: t.parameters },
     }));
 
-    const stream = await this.client.chat.completions.create(
-      {
-        model: this.model,
-        messages: this.messages,
-        max_tokens: this.opts.maxTokens ?? 16000,
-        stream: true,
-        ...(tools.length ? { tools } : {}),
-      },
-      { signal: this.opts.signal },
-    );
+    const create = () =>
+      this.client.chat.completions.create(
+        {
+          model: this.model,
+          messages: this.messages,
+          max_tokens: this.opts.maxTokens ?? 16000,
+          stream: true,
+          ...(this.streamUsage ? { stream_options: { include_usage: true } } : {}),
+          ...(tools.length ? { tools } : {}),
+        },
+        { signal: this.opts.signal },
+      );
+    let stream;
+    try {
+      stream = await create();
+    } catch (err) {
+      if (!(err instanceof OpenAI.BadRequestError) || !this.streamUsage) throw err;
+      console.warn('[openai] request rejected, retrying without stream usage:', err.message);
+      this.streamUsage = false;
+      stream = await create();
+    }
 
     const acc = new ToolInputAccumulator();
     const calls = new Map<number, { id: string; name: string }>();
     let text = '';
     let finish: string | null = null;
+    let usage: TokenUsage | undefined;
 
     for await (const chunk of stream) {
+      // With include_usage the final chunk carries usage and no choices.
+      if (chunk.usage) {
+        const cached = (chunk.usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens ?? 0;
+        usage = {
+          input: Math.max(0, (chunk.usage.prompt_tokens ?? 0) - cached),
+          output: chunk.usage.completion_tokens ?? 0,
+          cacheRead: cached,
+        };
+      }
       const choice = chunk.choices?.[0];
       if (!choice) continue;
       const delta = choice.delta ?? {};
@@ -120,7 +143,7 @@ class OpenAISession implements ChatSession {
         : {}),
     });
 
-    return { text, toolCalls, stopReason: mapStop(finish, toolCalls.length > 0) };
+    return { text, toolCalls, stopReason: mapStop(finish, toolCalls.length > 0), usage };
   }
 }
 

@@ -53,7 +53,7 @@ export function providerFromUserConfig(cfg: UserLlmConfig): LlmProvider {
     fastModel: cfg.fastModel || undefined,
   };
   const p = cfg.provider === 'anthropic' ? createAnthropicProvider(o) : createOpenAIProvider(o);
-  return { ...p, name: `${p.name} (自带 Key)` };
+  return { ...p, name: `${p.name} (自带 Key)`, ownKey: true };
 }
 
 /** The same provider, but with a different model on the smart tier (used by Race by model). */

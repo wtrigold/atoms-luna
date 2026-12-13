@@ -62,15 +62,24 @@ test('resolvePath / normalizePath keep files inside the project', () => {
 test('runEngineer builds a valid app through the tool protocol', async () => {
   const steps: import('../shared/types.ts').Step[] = [];
   const written: string[] = [];
+  const perCall: number[] = [];
   const result = await runEngineer({
     provider,
     files: {},
     prompt: '<user_request>\n待办清单\n</user_request>',
     signal: new AbortController().signal,
     steps,
-    hooks: { touch: () => {}, onFile: (p, _c, done) => done && written.push(p) },
+    hooks: {
+      touch: () => {},
+      onFile: (p, _c, done) => done && written.push(p),
+      onUsage: (u) => perCall.push(u.input + u.output),
+    },
   });
   assert.ok(result.changed);
+  // Token usage: reported per call and summed over the run.
+  assert.ok(perCall.length >= 2 && perCall.every((n) => n > 0));
+  assert.equal(result.usage!.calls, perCall.length);
+  assert.equal(result.usage!.input + result.usage!.output, perCall.reduce((a, b) => a + b, 0));
   assert.deepEqual(Object.keys(result.files).sort(), ['app.js', 'index.html', 'styles.css']);
   assert.deepEqual(validateApp(result.files), []);
   assert.ok(steps.some((s) => s.kind === 'validate' && s.status === 'done'));
@@ -145,4 +154,12 @@ test('filesBlock: small apps are included whole, large ones are indexed', async 
   assert.match(big, /<file path="a\.js">/);
   assert.doesNotMatch(big, /<file path="huge\.js">/);
   assert.match(big, /- huge\.js \(201 lines\)/);
+});
+
+test('project usage accumulates across calls', () => {
+  const p = db.createProject({ visitorId: 'usage-test', title: 't', prompt: 'p', mode: 'engineer' });
+  assert.deepEqual(p.usage, { input: 0, output: 0 });
+  db.addProjectUsage(p.id, { input: 100, output: 20, cacheRead: 50 });
+  const after = db.addProjectUsage(p.id, { input: 10, output: 5 })!;
+  assert.deepEqual(after.usage, { input: 110, output: 25, cacheRead: 50, cacheWrite: 0, calls: 2 });
 });

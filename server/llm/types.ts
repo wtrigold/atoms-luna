@@ -29,10 +29,15 @@ export interface ToolResult {
 
 export type StopReason = 'end' | 'tool_use' | 'max_tokens' | 'refusal' | 'other';
 
+import type { TokenUsage } from '../../shared/types.ts';
+export type { TokenUsage };
+
 export interface TurnResult {
   text: string;
   toolCalls: ToolCall[];
   stopReason: StopReason;
+  /** Missing when the provider/gateway does not report usage. */
+  usage?: TokenUsage;
 }
 
 export interface TurnHandlers {
@@ -63,6 +68,8 @@ export interface ChatSession {
 
 export interface LlmProvider {
   name: string;
+  /** Configured by the visitor ("bring your own key"). */
+  ownKey?: boolean;
   models: { smart: string; fast: string };
   createSession(opts: SessionOptions): ChatSession;
 }

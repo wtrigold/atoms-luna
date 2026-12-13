@@ -137,7 +137,19 @@ class AnthropicSession implements ChatSession {
             const input = block.input ?? parsePartial(raw) ?? {};
             return { id: block.id, name: block.name, input, rawInput: raw };
           });
-        return { text, toolCalls, stopReason: mapStop(message.stop_reason) };
+        const u = message.usage as {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number | null;
+          cache_creation_input_tokens?: number | null;
+        };
+        const usage = {
+          input: u?.input_tokens ?? 0,
+          output: u?.output_tokens ?? 0,
+          cacheRead: u?.cache_read_input_tokens ?? 0,
+          cacheWrite: u?.cache_creation_input_tokens ?? 0,
+        };
+        return { text, toolCalls, stopReason: mapStop(message.stop_reason), usage };
       } catch (err) {
         if (this.opts.signal?.aborted) throw err;
         if (err instanceof Anthropic.BadRequestError && !this.basic) {

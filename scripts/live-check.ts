@@ -16,5 +16,6 @@ const res = await runEngineer({
 });
 console.log('provider', llm.name, llm.models, 'seconds', ((Date.now() - t0) / 1000).toFixed(1));
 console.log('fileEvents', fileEvents, 'files', Object.fromEntries(Object.entries(res.files).map(([k, v]) => [k, v.length])));
+console.log('usage', res.usage);
 console.log('title', res.title, '| app', res.appName, '\nsummary', res.summary);
 console.log(steps.map((s) => `${s.kind} ${s.status} ${s.path ?? ''} ${s.label.slice(0, 80).replace(/\n/g, ' ')}`).join('\n'));

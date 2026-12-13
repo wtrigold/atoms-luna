@@ -13,7 +13,7 @@ import { PublishButton } from '../components/PublishButton.tsx';
 import { RacePanel } from '../components/RacePanel.tsx';
 import { DiffView } from '../components/DiffView.tsx';
 import { ModelBadge } from '../components/ModelSettings.tsx';
-import { ConfirmDialog, Logo, Spinner, cn, useToast } from '../components/ui.tsx';
+import { ConfirmDialog, Logo, Spinner, TokenBadge, cn, useToast } from '../components/ui.tsx';
 
 type Tab = 'preview' | 'code' | 'race';
 
@@ -256,6 +256,7 @@ export default function Workspace() {
             <History className="size-3.5" />
             {versions.length > 0 && `V${versions.find((v) => v.id === project.currentVersionId)?.number ?? ''}`}
           </button>
+          <TokenBadge usage={project.usage} extra={['本项目累计（含所有 Agent 与 Race 候选）']} />
           {busy && (
             <span className="flex items-center gap-1 rounded-full bg-brand-50 px-2 py-0.5 text-[11px] font-medium text-brand-700">
               <Spinner className="size-3" /> 生成中
