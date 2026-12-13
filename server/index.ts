@@ -20,6 +20,7 @@ import {
   systemMessage,
 } from './agents/orchestrator.ts';
 import { serveAppFile } from './preview.ts';
+import { closeSharedBrowser } from './agents/browser.ts';
 import { checkBaseURL, llm, providerFromUserConfig, raceModels } from './llm/index.ts';
 import type { LlmProvider } from './llm/types.ts';
 import type { MeInfo, Snapshot, StreamEvent } from '../shared/types.ts';
@@ -479,6 +480,18 @@ if (existsSync(WEB_DIST)) {
   app.get('*', (c) => c.html(indexHtml));
 }
 
-serve({ fetch: app.fetch, port: PORT }, (info) => {
+const server = serve({ fetch: app.fetch, port: PORT }, (info) => {
   console.log(`Atoms Demo server on http://localhost:${info.port} (LLM provider: ${llm.name}, smart=${llm.models.smart}, fast=${llm.models.fast})`);
 });
+
+// Render (and Ctrl-C locally) send a signal on redeploy/stop: close the self-test
+// browser, then exit promptly even if long-lived SSE connections are still open.
+let shuttingDown = false;
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => {
+    if (shuttingDown) process.exit(1);
+    shuttingDown = true;
+    server.close();
+    void closeSharedBrowser().finally(() => process.exit(0));
+  });
+}

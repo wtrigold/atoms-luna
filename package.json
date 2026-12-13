@@ -16,6 +16,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "node --test --test-force-exit --disable-warning=ExperimentalWarning test/*.test.ts",
     "test:e2e": "node test/e2e.mjs",
+    "test:e2e:mock": "npm run build && bash scripts/e2e-mock.sh",
+    "test:e2e:live": "node test/e2e-live.mjs",
     "live-check": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env scripts/live-check.ts"
   },
   "dependencies": {

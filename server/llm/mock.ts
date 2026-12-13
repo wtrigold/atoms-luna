@@ -30,6 +30,7 @@ class MockSession implements ChatSession {
   private turn = 0;
   private request = '';
   private hasFiles = false;
+  private tested = false;
 
   constructor(opts: SessionOptions) {
     this.opts = opts;
@@ -81,6 +82,18 @@ class MockSession implements ChatSession {
     }
 
     const results = input as ToolResult[];
+    // New apps: exercise the main flow once in the browser before finishing.
+    if (!this.hasFiles && !this.tested && this.opts.tools?.some((t) => t.name === 'test_app')) {
+      this.tested = true;
+      await this.streamText('在浏览器里试一下添加待办。', handlers);
+      const call = {
+        id: `mock_test_${Date.now()}`,
+        name: 'test_app',
+        input: { actions: [{ action: 'fill', selector: '#input', value: '自测条目' }, { action: 'press', selector: '#input', value: 'Enter' }] },
+      };
+      handlers.onToolStart?.(call.id, call.name);
+      return { text: '', toolCalls: [call], stopReason: 'tool_use' };
+    }
     if (results.some((r) => r.isError) && this.turn < 4) {
       await this.streamText('校验发现问题，正在修复。', handlers);
     }

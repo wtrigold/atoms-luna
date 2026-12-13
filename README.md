@@ -102,13 +102,14 @@ npm run build && npm start  # http://localhost:8787
 ```bash
 npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度、上下文预算、浏览器自测（本机有 Chrome 时）
 npm run typecheck
-# 端到端（需要本机安装 Chrome；先用 LLM_PROVIDER=mock 启动服务）
-LLM_PROVIDER=mock PORT=8790 npm start &
-BASE_URL=http://localhost:8790 npm run test:e2e
+# 端到端（需要本机安装 Chrome）
+npm run test:e2e:mock   # 构建前端，起一个临时的 Mock 服务，跑完整浏览器流程后自动关闭
+# 用真实模型走一遍界面（会消耗额度；先用真实 Key 启动服务）
+BASE_URL=http://localhost:8787 npm run test:e2e:live
 npm run live-check   # 用真实模型跑一次工程师循环
 ```
 
-端到端脚本在真实浏览器里走完 17 个步骤：首页 → Team 模式生成 → 在预览中操作应用并验证数据持久化 → 代码视图 → 迭代出 V2 → 历史版本恢复 → 发布并在公开链接中写入数据 → 注入运行时错误 → Resolve 修复 → Race ×3 并选择候选 → 手机视图 → Plan 模式（提问 → 方案 → 批准构建）→ 选择元素定向修改 → 版本 diff → 消息排队自动发送 → 按模型 Race → 项目列表。
+Mock 端到端脚本在真实浏览器里走完 18 个步骤：首页 → Team 模式生成 → 步骤卡片中出现 Agent 自测与运行检查 → 在预览中操作应用并验证数据持久化 → 代码视图 → 迭代出 V2 → 历史版本恢复 → 发布并在公开链接中写入数据 → 注入运行时错误 → Resolve 修复 → Race ×3 并选择候选 → 手机视图 → Plan 模式（提问 → 方案 → 批准构建）→ 选择元素定向修改 → 版本 diff → 消息排队自动发送 → 按模型 Race → 项目列表。真实模型端到端（`test/e2e-live.mjs`）覆盖：Team 生成 → 操作生成的应用 → Engineer 迭代 → 选择元素改标题 → 版本 diff → 发布并打开公开链接；因为每次生成结果不同，断言都写得比较通用。
 
 ## 目录结构
 

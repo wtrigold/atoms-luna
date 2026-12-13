@@ -40,6 +40,14 @@ try {
   for (const name of ['Emma', 'Bob', 'Alex']) await page.getByText(name, { exact: true }).first().waitFor();
   step('Emma → Bob → Alex produce Version 1');
 
+  // Alex's steps include the browser self-test and the runtime check on finish
+  await page.getByRole('button', { name: /已处理 \d+ 个步骤/ }).first().click();
+  await page.getByText('自测：执行 2 步操作').waitFor();
+  await page.getByText(/运行检查通过/).first().waitFor();
+  await shot('03b-self-test-steps');
+  await page.getByRole('button', { name: /已处理 \d+ 个步骤/ }).first().click(); // collapse again
+  step('self-test (test_app) and runtime check appear in the steps');
+
   // 3. Interact with the generated app inside the preview iframe; data persists via storage sync
   const app = page.frameLocator('iframe[title="应用预览"]');
   await app.locator('#input').fill('买咖啡');

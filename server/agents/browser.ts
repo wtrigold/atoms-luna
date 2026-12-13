@@ -68,28 +68,68 @@ async function acquire(): Promise<Browser> {
   if (active >= MAX_CONCURRENT) await new Promise<void>((r) => waiters.push(r));
   active++;
   if (idleTimer) clearTimeout(idleTimer);
-  if (!browserPromise) {
-    const { chromium } = await import('playwright-core');
-    browserPromise = chromium
-      .launch({
-        executablePath: chromePath()!,
-        headless: true,
-        // Containers usually lack the user namespaces Chrome's sandbox needs.
-        ...(proxy() ? { proxy: { server: proxy()! } } : {}),
-        args: process.env.CHROME_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : ['--disable-dev-shm-usage'],
-      })
-      .catch((err) => {
-        browserPromise = null;
-        throw err;
-      });
-  }
   try {
-    return await browserPromise;
+    return await launched();
   } catch (err) {
     release();
     throw err;
   }
 }
+
+/** The shared browser, (re)launched if it was never started or has died. */
+async function launched(): Promise<Browser> {
+  const current = browserPromise;
+  if (current) {
+    const b = await current.catch(() => null);
+    if (b?.isConnected()) return b;
+    // Only drop it if nobody replaced it while we were waiting.
+    if (browserPromise === current) browserPromise = null;
+  }
+  // Assigned synchronously so concurrent callers share one launch.
+  browserPromise ??= launch();
+  return browserPromise;
+}
+
+function launch(): Promise<Browser> {
+  const p: Promise<Browser> = import('playwright-core')
+    .then(({ chromium }) =>
+      chromium.launch({
+        executablePath: chromePath()!,
+        headless: true,
+        // Playwright's own signal handlers try a graceful close that can hang and keep
+        // the process alive on SIGTERM; the server handles shutdown itself.
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        handleSIGHUP: false,
+        ...(proxy() ? { proxy: { server: proxy()! } } : {}),
+        // Containers usually lack the user namespaces Chrome's sandbox needs.
+        args: process.env.CHROME_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-dev-shm-usage'] : ['--disable-dev-shm-usage'],
+      }),
+    )
+    .then((b) => {
+      // A crashed or killed Chrome must not poison later runs.
+      b.on('disconnected', () => {
+        if (browserPromise === p) browserPromise = null;
+      });
+      return b;
+    })
+    .catch((err) => {
+      if (browserPromise === p) browserPromise = null;
+      throw err;
+    });
+  return p;
+}
+
+/** Close the shared browser (used on shutdown); never waits more than `ms`. */
+export async function closeSharedBrowser(ms = 3000): Promise<void> {
+  const p = browserPromise;
+  browserPromise = null;
+  if (!p) return;
+  await Promise.race([p.then((b) => b.close()).catch(() => {}), new Promise((r) => setTimeout(r, ms).unref())]);
+}
+
+/** Test hook: the shared browser if one is running. */
+export const sharedBrowserForTest = () => browserPromise;
 
 function release() {
   active--;
@@ -111,8 +151,20 @@ const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s
 
 export async function testApp(files: Files, actions: TestAction[] = [], opts: { signal?: AbortSignal } = {}): Promise<TestReport> {
   const started = Date.now();
-  const browser = await acquire();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  let browser = await acquire();
+  const newContext = () => browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' });
+  let context;
+  try {
+    context = await newContext().catch(async () => {
+      // The browser died between runs: relaunch once.
+      browserPromise = null;
+      browser = await launched();
+      return newContext();
+    });
+  } catch (err) {
+    release();
+    throw err;
+  }
   const problems: string[] = [];
   const warnings: string[] = [];
   const seen = new Set<string>();

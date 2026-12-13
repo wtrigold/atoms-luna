@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 process.env.DATA_DIR = mkdtempSync(join(tmpdir(), 'atoms-test-'));
-const { selfTestAvailable, testApp } = await import('../server/agents/browser.ts');
+const { selfTestAvailable, sharedBrowserForTest, testApp } = await import('../server/agents/browser.ts');
 const skip = selfTestAvailable() ? false : 'Chrome not found (set CHROME_PATH)';
 
 test('testApp: drives interactions and reads the page', { skip, timeout: 60_000 }, async () => {
@@ -35,4 +35,15 @@ test('testApp: reports runtime errors, missing files and blocks private hosts', 
   assert.ok(r.problems.some((p) => p.includes('未捕获的异常')));
   // The private request is aborted (SSRF guard) and reported, never sent.
   assert.ok(r.warnings.some((w) => w.includes('已拦截') && w.includes('127.0.0.1')));
+});
+
+test('testApp: recovers after the shared browser dies', { skip, timeout: 60_000 }, async () => {
+  const app = { 'index.html': '<title>ok</title><p>hi</p>' };
+  assert.equal((await testApp(app)).ok, true);
+  // Simulate a crash: the shared browser goes away underneath the module.
+  // (Only this process's own browser — never pkill, other Chrome instances may be running.)
+  await (await sharedBrowserForTest())!.close();
+  await new Promise((r) => setTimeout(r, 500));
+  const r = await testApp(app);
+  assert.equal(r.ok, true, r.problems.join('\n'));
 });
