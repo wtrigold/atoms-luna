@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, KeyRound, ShieldCheck, X, XCircle, Zap } from 'lucide-react';
 import { api } from '../api.ts';
-import { describeConfig, maskKey, setLlmConfig, useLlmConfig, type LlmConfig } from '../lib/llmConfig.ts';
+import { describeConfig, getLlmConfig, maskKey, setLlmConfig, useLlmConfig, type LlmConfig } from '../lib/llmConfig.ts';
 import type { MeInfo } from '../../shared/types.ts';
 import { Spinner, cn, useToast } from './ui.tsx';
 
@@ -65,7 +65,20 @@ export function ModelBadge({ me, compact }: { me: MeInfo | null; compact?: boole
   );
 }
 
-export function ModelSettingsDialog({ me, onClose }: { me: MeInfo | null; onClose: () => void }) {
+/**
+ * `gate`: shown before a generation when no model is available (platform in demo
+ * mode and no visitor key). Saving continues the generation; the visitor may also
+ * explicitly continue with demo output. Closing cancels.
+ */
+export function ModelSettingsDialog({
+  me,
+  onClose,
+  gate,
+}: {
+  me: MeInfo | null;
+  onClose: () => void;
+  gate?: { onSaved: () => void; onDemo: () => void };
+}) {
   const toast = useToast();
   const saved = useLlmConfig();
   const [preset, setPreset] = useState<Preset>(presetFor(saved));
@@ -117,6 +130,7 @@ export function ModelSettingsDialog({ me, onClose }: { me: MeInfo | null; onClos
     setLlmConfig(build());
     toast('success', '已保存，之后的生成将使用你的 Key');
     onClose();
+    gate?.onSaved();
   };
 
   const clear = () => {
@@ -132,9 +146,11 @@ export function ModelSettingsDialog({ me, onClose }: { me: MeInfo | null; onClos
       <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal aria-label="模型设置">
         <div className="flex items-start justify-between">
           <div>
-            <h3 className="text-base font-semibold">模型设置</h3>
+            <h3 className="text-base font-semibold">{gate ? '先配置模型，再开始生成' : '模型设置'}</h3>
             <p className="mt-0.5 text-xs text-zinc-500">
-              {me?.provider.name === 'mock'
+              {gate
+                ? '这个站点没有内置模型 Key，需要你自己的 Key 才能让 AI 团队真实生成应用。Key 只保存在你的浏览器里。'
+                : me?.provider.name === 'mock'
                 ? '当前是演示模式，生成的是固定示例应用。填入你自己的 Key，即可让 AI 团队真正为你写代码。'
                 : `默认使用平台额度（${me?.provider.smartModel ?? ''}，每天 ${me?.credits.limit ?? ''} 次）。填入自己的 Key 后不受额度限制。`}
             </p>
@@ -202,7 +218,19 @@ export function ModelSettingsDialog({ me, onClose }: { me: MeInfo | null; onClos
         </p>
 
         <div className="mt-4 flex items-center gap-2">
-          {saved && (
+          {gate && (
+            <button
+              onClick={() => {
+                onClose();
+                gate.onDemo();
+              }}
+              className="mr-auto text-xs text-zinc-500 underline-offset-2 hover:text-zinc-800 hover:underline"
+              title="不调用真实模型，生成一个固定的示例应用，用来体验完整流程"
+            >
+              先用演示模式看看流程
+            </button>
+          )}
+          {saved && !gate && (
             <button onClick={clear} className="mr-auto text-xs text-zinc-500 hover:text-rose-600">
               清除（{maskKey(saved.apiKey)}）
             </button>
@@ -216,11 +244,23 @@ export function ModelSettingsDialog({ me, onClose }: { me: MeInfo | null; onClos
               {testing && <Spinner className="size-3.5" />} 测试连接
             </button>
             <button onClick={save} disabled={!valid} className="rounded-lg bg-zinc-900 px-3.5 py-2 text-sm font-medium text-white hover:bg-zinc-800 disabled:bg-zinc-200">
-              保存
+              {gate ? '保存并开始生成' : '保存'}
             </button>
           </div>
         </div>
       </div>
     </div>
   );
+}
+
+const DEMO_OK = 'atoms.demoOk';
+
+/** True when a generation would silently fall back to the offline demo provider. */
+export function needsModelSetup(me: MeInfo | null): boolean {
+  return me?.provider.name === 'mock' && !getLlmConfig() && sessionStorage.getItem(DEMO_OK) !== '1';
+}
+
+/** Remember (for this tab) that the visitor chose to continue with demo output. */
+export function acceptDemoMode(): void {
+  sessionStorage.setItem(DEMO_OK, '1');
 }

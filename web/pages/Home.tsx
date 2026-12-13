@@ -6,7 +6,8 @@ import type { MeInfo, Mode, ProjectSummary, RaceBy } from '../../shared/types.ts
 import { AGENTS, type AgentId } from '../../shared/types.ts';
 import { AgentAvatar, ConfirmDialog, Logo, Spinner, cn, timeAgo, useToast } from '../components/ui.tsx';
 import { ModePicker, PlanToggle } from '../components/ModePicker.tsx';
-import { ModelBadge } from '../components/ModelSettings.tsx';
+import { createPortal } from 'react-dom';
+import { ModelBadge, ModelSettingsDialog, acceptDemoMode, needsModelSetup } from '../components/ModelSettings.tsx';
 
 const TEMPLATES = [
   { emoji: '🍅', label: '番茄钟', prompt: '做一个番茄钟专注计时器：25/5 分钟循环、可自定义时长、今日完成番茄数统计、结束时有提示音，界面温暖治愈。' },
@@ -30,6 +31,7 @@ export default function Home() {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [me, setMe] = useState<MeInfo | null>(null);
   const [toDelete, setToDelete] = useState<ProjectSummary | null>(null);
+  const [setupGate, setSetupGate] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const load = () => {
@@ -48,6 +50,11 @@ export default function Home() {
   const submit = async () => {
     const text = prompt.trim();
     if (text.length < 2 || submitting) return;
+    // No platform model and no visitor key: ask for a key instead of silently producing demo output.
+    if (needsModelSetup(me)) {
+      setSetupGate(true);
+      return;
+    }
     setSubmitting(true);
     try {
       const { id } = await api.createProject(text, mode, plan ? 0 : race, plan ? 'plan' : 'build', raceBy);
@@ -74,6 +81,21 @@ export default function Home() {
             Atoms <span className="text-zinc-400">Demo</span>
           </Link>
           <ModelBadge me={me} />
+          {setupGate &&
+            createPortal(
+              <ModelSettingsDialog
+                me={me}
+                onClose={() => setSetupGate(false)}
+                gate={{
+                  onSaved: () => void submit(),
+                  onDemo: () => {
+                    acceptDemoMode();
+                    void submit();
+                  },
+                }}
+              />,
+              document.body,
+            )}
         </div>
       </header>
 

@@ -28,7 +28,12 @@ try {
   await page.getByRole('button', { name: /记账本/ }).click();
   await page.getByRole('radio', { name: 'Team' }).click();
   await page.getByRole('button', { name: '开始生成' }).click();
+  // No platform key and no visitor key: generation asks for a key first.
+  await page.getByText('先配置模型，再开始生成').waitFor();
+  await shot('02a-model-gate');
+  await page.getByRole('button', { name: '先用演示模式看看流程' }).click();
   await page.waitForURL(/\/project\//);
+  step('without any model, generation first asks for a key (demo mode chosen)');
   await page.getByText('Mike', { exact: true }).first().waitFor();
   await page.waitForTimeout(800);
   await shot('02-team-working');
