@@ -60,6 +60,7 @@
 - **版本 = 文件快照**：每个版本完整保存所有文件的 JSON。生成的应用通常只有几十 KB，用快照换来零成本的预览和恢复，而且恢复从不改写历史。
 - **生成的应用不需要构建步骤**：约束为静态 HTML/CSS/JS（允许 CDN 和 ES Module），生成完马上能预览和发布，不依赖沙箱编译服务。这是本 Demo 刻意控制的复杂度。
 - **安全隔离**：预览和发布页都带 `Content-Security-Policy: sandbox`，运行在不透明源（opaque origin）上，生成的代码读不到本站 Cookie，也不能以访客身份调用 API。代价是沙箱里没有原生 `localStorage`，因此注入一个由服务端持久化的兼容实现（这也顺便实现了“数据云端持久化”）。
+- **持久化：本地 SQLite 为主，Turso 做持久副本**：Render 免费实例没有持久磁盘，休眠或重新部署后本地文件会清空。配置 `TURSO_DATABASE_URL` 后，每条写语句先在本地执行，再按顺序批量异步同步到 Turso（同一行的连续整行更新会合并，比如流式消息、应用数据同步，以节省免费额度）。启动时如果本地库是空的，先从 Turso 恢复全部数据再开始服务。这样上层代码完全不用改，读写仍然是同步的本地 SQLite，速度不受网络影响。代价是进程崩溃时可能丢失最后约 1 秒的写入（正常停止会先写完），并且只能单实例运行。之所以能逐条重放，是因为所有 SQL 都是确定性的：ID 和时间戳都由 JS 生成后作为参数传入。
 - **单进程 + SQLite**：使用 Node 24 内置的 `node:sqlite` 和原生 TypeScript 类型剥离，服务端不需要构建，也没有原生依赖，一个进程就能部署。横向扩展时需要换成 Postgres + Redis 发布订阅，这一层已经集中在 `db.ts` / `bus.ts`，替换成本可控。
 - **模型可配置**：同一套智能体代码可以跑在 Claude、任意 OpenAI 兼容接口（DeepSeek、通义千问等）或离线 Mock 上。Claude 路径启用了 eager input streaming（代码逐字流出）、进度更新形式的 thinking、自动缓存和服务端拒答回退。如果网关不支持这些增强参数，会自动降级为基础参数重试。
 - **平台 Key 可选**：服务端不配置任何 Key 也能上线，此时进入演示模式（Mock），访客填入自己的 Key 就能真实生成。自带 Key 按请求创建模型客户端，用完即丢，不写数据库也不进日志。为防止 SSRF，自定义 Base URL 只允许公网 https 地址。
@@ -89,18 +90,19 @@ npm run build && npm start  # http://localhost:8787
 1. 把仓库推送到 GitHub。
 2. Render → **New → Blueprint** → 选择仓库，Render 会读取 `render.yaml`，用 `Dockerfile` 构建镜像（内置 Chromium，用于 Agent 自测）。
 3. 在环境变量里填 `ANTHROPIC_API_KEY`（或 `LLM_PROVIDER=openai` 加上 `OPENAI_*`）。
+   - 数据持久化（免费方案强烈建议）：在 [Turso](https://turso.tech) 免费建一个数据库，把 `TURSO_DATABASE_URL`（`libsql://…`）和 `TURSO_AUTH_TOKEN` 填进环境变量。
 4. 部署完成后访问 `https://<service>.onrender.com`。
 
 `ANTHROPIC_API_KEY` 可以不填：不填时网站以演示模式运行，访客通过右上角的「模型设置」填入自己的 Key 即可真实生成，平台不产生任何模型费用。
 
 没有 Chrome 的环境（比如不用 Docker、直接跑 Node）也能正常运行，只是会自动关闭自测，退回静态校验。
 
-`render.yaml` 默认使用 Free 实例：自测并发设为 1，以控制在 512 MB 内存内；空闲 15 分钟后会休眠，再次访问需要约 1 分钟冷启动；休眠或重新部署后 SQLite 数据会清空。如果需要长期保存数据，改用 `plan: starter` 并挂载磁盘（配置写在文件注释里）。
+`render.yaml` 默认使用新加坡机房的 Free 实例：自测并发设为 1，以控制在 512 MB 内存内；空闲 15 分钟后会休眠，再次访问需要约 1 分钟冷启动。休眠或重新部署会清空本地磁盘：配置了 Turso 时数据会在启动时自动恢复；没有配置时数据会丢失（也可以改用 `plan: starter` 并挂载磁盘，配置写在文件注释里）。可以访问 `/healthz` 查看还有多少写入未同步到 Turso。
 
 ## 测试
 
 ```bash
-npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度、上下文预算、浏览器自测（本机有 Chrome 时）
+npm test             # 单元测试：校验器、路径安全、SSRF 防护、工程师循环（Mock）、版本与额度、上下文预算、浏览器自测（本机有 Chrome 时）、Turso 副本同步与重启恢复（用本地文件模拟）
 npm run typecheck
 # 端到端（需要本机安装 Chrome）
 npm run test:e2e:mock   # 构建前端，起一个临时的 Mock 服务，跑完整浏览器流程后自动关闭

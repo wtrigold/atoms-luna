@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import { initReplica, replicate } from './replica.ts';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -18,8 +19,11 @@ import { addUsage as sumUsage } from '../shared/types.ts';
 const DATA_DIR = process.env.DATA_DIR || join(process.cwd(), 'data');
 mkdirSync(DATA_DIR, { recursive: true });
 
-export const db = new DatabaseSync(process.env.DB_FILE || join(DATA_DIR, 'atoms.db'));
-db.exec(`
+/** The local SQLite database: always the primary, read and written synchronously. */
+export const sqlite = new DatabaseSync(process.env.DB_FILE || join(DATA_DIR, 'atoms.db'));
+
+/** Schema (also applied to the Turso replica, minus the PRAGMAs). */
+export const SCHEMA = `
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
@@ -101,14 +105,48 @@ CREATE TABLE IF NOT EXISTS usage (
   used INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (visitor_id, day)
 );
-`);
+`;
+sqlite.exec(SCHEMA);
+
+/** Tables in dependency order (parents first), for restoring from the replica. */
+export const TABLES = ['projects', 'messages', 'versions', 'races', 'race_candidates', 'app_storage', 'usage'];
 
 // Lightweight migrations for databases created by earlier versions.
-const projectCols = (db.prepare('PRAGMA table_info(projects)').all() as { name: string }[]).map((c) => c.name);
-if (!projectCols.includes('usage')) db.exec(`ALTER TABLE projects ADD COLUMN usage TEXT NOT NULL DEFAULT '{"input":0,"output":0}'`);
-const candidateCols = (db.prepare('PRAGMA table_info(race_candidates)').all() as { name: string }[]).map((c) => c.name);
-if (!candidateCols.includes('model')) db.exec('ALTER TABLE race_candidates ADD COLUMN model TEXT');
-if (!candidateCols.includes('usage')) db.exec('ALTER TABLE race_candidates ADD COLUMN usage TEXT');
+const projectCols = (sqlite.prepare('PRAGMA table_info(projects)').all() as { name: string }[]).map((c) => c.name);
+if (!projectCols.includes('usage')) sqlite.exec(`ALTER TABLE projects ADD COLUMN usage TEXT NOT NULL DEFAULT '{"input":0,"output":0}'`);
+const candidateCols = (sqlite.prepare('PRAGMA table_info(race_candidates)').all() as { name: string }[]).map((c) => c.name);
+if (!candidateCols.includes('model')) sqlite.exec('ALTER TABLE race_candidates ADD COLUMN model TEXT');
+if (!candidateCols.includes('usage')) sqlite.exec('ALTER TABLE race_candidates ADD COLUMN usage TEXT');
+
+/**
+ * Query helper used by everything below: runs on the local database and, for
+ * writes, also queues the identical statement for the Turso replica (if any).
+ * All SQL here is deterministic (ids and timestamps come in as parameters),
+ * so replaying it remotely yields the same rows.
+ */
+const db = {
+  prepare(sql: string) {
+    const st = sqlite.prepare(sql);
+    return {
+      get: (...args: SQLInputValue[]) => st.get(...args),
+      all: (...args: SQLInputValue[]) => st.all(...args),
+      run: (...args: SQLInputValue[]) => {
+        const r = st.run(...args);
+        replicate(sql, args);
+        return r;
+      },
+      /** Like run, for full-row rewrites: queued copies with the same key are replaced. */
+      runKeyed: (key: string, ...args: SQLInputValue[]) => {
+        const r = st.run(...args);
+        replicate(sql, args, key);
+        return r;
+      },
+    };
+  },
+};
+
+/** Before serving: sync the replica schema and restore an empty local database from it. */
+export const initDurableStore = () => initReplica(sqlite, SCHEMA, TABLES);
 
 export function newId(prefix: string, bytes = 8): string {
   return `${prefix}_${randomBytes(bytes).toString('base64url')}`;
@@ -202,11 +240,17 @@ export function updateProject(id: string, patch: Partial<Project>): Project {
 export function addProjectUsage(id: string, usage: TokenUsage): Project | null {
   const project = getProject(id);
   if (!project) return null;
-  db.prepare('UPDATE projects SET usage = ? WHERE id = ?').run(JSON.stringify(sumUsage(project.usage, usage)), id);
+  db.prepare('UPDATE projects SET usage = ? WHERE id = ?').runKeyed(`usage:${id}`, JSON.stringify(sumUsage(project.usage, usage)), id);
   return getProject(id);
 }
 
 export function deleteProject(id: string): void {
+  // Children explicitly (not only via ON DELETE CASCADE), so the replica — where
+  // foreign key enforcement may be off — ends up identical.
+  db.prepare('DELETE FROM race_candidates WHERE race_id IN (SELECT id FROM races WHERE project_id = ?)').run(id);
+  db.prepare('DELETE FROM races WHERE project_id = ?').run(id);
+  db.prepare('DELETE FROM versions WHERE project_id = ?').run(id);
+  db.prepare('DELETE FROM messages WHERE project_id = ?').run(id);
   db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   db.prepare('DELETE FROM app_storage WHERE scope = ?').run(`pv:${id}`);
 }
@@ -239,7 +283,8 @@ export function insertMessage(m: Omit<Message, 'id' | 'createdAt'> & { id?: stri
 }
 
 export function saveMessage(m: Message): void {
-  db.prepare('UPDATE messages SET kind = ?, content = ?, meta = ?, status = ? WHERE id = ?').run(
+  db.prepare('UPDATE messages SET kind = ?, content = ?, meta = ?, status = ? WHERE id = ?').runKeyed(
+    `msg:${m.id}`,
     m.kind,
     m.content,
     JSON.stringify(m.meta),
@@ -393,7 +438,7 @@ export function putStorage(scope: string, data: Record<string, string>): void {
   db.prepare(
     `INSERT INTO app_storage (scope, data, updated_at) VALUES (?, ?, ?)
      ON CONFLICT(scope) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at`,
-  ).run(scope, JSON.stringify(data), now());
+  ).runKeyed(`storage:${scope}`, scope, JSON.stringify(data), now());
 }
 
 // ---------- usage / credits ----------

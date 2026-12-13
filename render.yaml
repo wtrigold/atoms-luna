@@ -1,6 +1,8 @@
 # Render Blueprint: New → Blueprint → select this repo.
-# Free instance: no persistent disk, so SQLite data resets when the instance
-# sleeps or redeploys. For durable data use `plan: starter` and add:
+# Free instance: no persistent disk, so the local SQLite file is wiped whenever the
+# instance sleeps or redeploys. Set TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (free Turso
+# database) and every write is replicated there and restored on startup.
+# Alternative without Turso: `plan: starter` plus
 #   disk: { name: atoms-data, mountPath: /var/data, sizeGB: 1 }  + DATA_DIR=/var/data
 services:
   - type: web
@@ -9,11 +11,17 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: free
+    region: singapore
     healthCheckPath: /healthz
     envVars:
       # Optional. Without a platform key the site runs in demo (mock) mode and
       # visitors can still generate real apps with their own key (模型设置).
       - key: ANTHROPIC_API_KEY
+        sync: false
+      # Durable storage (recommended on the free plan), from the Turso dashboard/CLI.
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
         sync: false
       - key: DAILY_CREDITS
         value: 30

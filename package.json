@@ -23,6 +23,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^1.19.0",
     "@hono/node-server": "^2.1.11",
+    "@libsql/client": "^0.18.0",
     "acorn": "^8.19.0",
     "hono": "^4.13.24",
     "openai": "^7.72.0",

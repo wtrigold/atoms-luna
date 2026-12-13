@@ -21,6 +21,7 @@ import {
 } from './agents/orchestrator.ts';
 import { serveAppFile } from './preview.ts';
 import { closeSharedBrowser } from './agents/browser.ts';
+import { flushReplicaWithin, pendingReplicaWrites, replicaEnabled } from './replica.ts';
 import { checkBaseURL, llm, providerFromUserConfig, raceModels } from './llm/index.ts';
 import type { LlmProvider } from './llm/types.ts';
 import type { MeInfo, Snapshot, StreamEvent } from '../shared/types.ts';
@@ -30,6 +31,9 @@ const DAILY_CREDITS = Number(process.env.DAILY_CREDITS || 30);
 const MAX_CONCURRENT_RUNS = Number(process.env.MAX_CONCURRENT_RUNS || 6);
 const WEB_DIST = join(process.cwd(), 'dist');
 
+// With a Turso replica configured, a fresh disk (Render restart/redeploy) is
+// restored before anything else touches the database.
+await db.initDurableStore();
 db.recoverInterrupted();
 
 type Env = { Variables: { visitorId: string } };
@@ -469,7 +473,9 @@ app.get('/p/:slug/*', (c) => {
 
 const NOT_PUBLISHED = `<!doctype html><meta charset="utf-8"><title>未发布</title><body style="font-family:system-ui;display:grid;place-items:center;height:100vh;margin:0;color:#52525b"><div style="text-align:center"><h2>这个应用尚未发布或已下线</h2><a href="/">用 Atoms Demo 创建你自己的应用 →</a></div>`;
 
-app.get('/healthz', (c) => c.json({ ok: true, provider: llm.name }));
+app.get('/healthz', (c) =>
+  c.json({ ok: true, provider: llm.name, replica: replicaEnabled ? { pendingWrites: pendingReplicaWrites() } : null }),
+);
 
 // ---------- web client (production build) ----------
 
@@ -492,6 +498,6 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
     if (shuttingDown) process.exit(1);
     shuttingDown = true;
     server.close();
-    void closeSharedBrowser().finally(() => process.exit(0));
+    void Promise.all([closeSharedBrowser(), flushReplicaWithin(5000)]).finally(() => process.exit(0));
   });
 }
